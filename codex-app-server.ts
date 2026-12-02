@@ -1,0 +1,202 @@
+/**
+ * Client for the Codex app-server (JSON-RPC over WebSocket), brought over
+ * from codex-bridge's CodexClient.
+ *
+ * The daemon needs two things from Codex: open a new thread, and start a turn
+ * on an existing thread. A turn is how mail reaches a Codex peer, the
+ * counterpart of writing to a Claude Code session's inbox socket.
+ *
+ * A thread the app-server has loaded keeps a full set of helper processes
+ * alive until nobody subscribes to it, so every thread this client touches is
+ * unsubscribed again: when its turn completes, or after `maxTurnMs` if that
+ * notification never arrives. The daemon runs for weeks; a thread that stayed
+ * subscribed would stay in memory for as long.
+ */
+
+export class CodexRequestError extends Error {
+  constructor(message: string, readonly code?: number) {
+    super(message)
+    this.name = 'CodexRequestError'
+  }
+}
+
+export interface CodexAppServer {
+  /** Opens a new thread and returns its id. */
+  startThread(opts: { cwd: string; model?: string }): Promise<string>
+  /**
+   * Starts a turn carrying `text`. Resolves once Codex has accepted the turn,
+   * not when the turn finishes; rejects with Codex's own message when the
+   * thread cannot be resumed or the turn is refused.
+   */
+  startTurn(threadId: string, text: string): Promise<void>
+  stop(): void
+}
+
+interface Pending {
+  resolve: (value: any) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+export function connectCodexAppServer(
+  wsUrl: string,
+  opts: { requestTimeoutMs?: number; maxTurnMs?: number; log?: (line: string) => void } = {},
+): CodexAppServer {
+  const requestTimeoutMs = opts.requestTimeoutMs ?? 30_000
+  const maxTurnMs = opts.maxTurnMs ?? 2 * 60 * 60 * 1000
+  const log = opts.log ?? ((line: string) => process.stderr.write(`switchboard: codex ${line}\n`))
+
+  let ws: WebSocket | null = null
+  let connecting: Promise<void> | null = null
+  let stopped = false
+  let nextId = 1
+  const pending = new Map<number, Pending>()
+  /**
+   * Threads this connection is subscribed to (started or resumed, not yet
+   * released), each with the timer that releases it if no turn/completed comes.
+   */
+  const subscribed = new Map<string, ReturnType<typeof setTimeout>>()
+
+  function subscribe(threadId: string): void {
+    clearTimeout(subscribed.get(threadId))
+    subscribed.set(threadId, setTimeout(() => {
+      log(`thread ${threadId} got no turn/completed within ${maxTurnMs} ms; releasing it`)
+      release(threadId)
+    }, maxTurnMs))
+  }
+
+  function dropConnection(reason: string): void {
+    ws = null
+    connecting = null
+    for (const [, timer] of subscribed) clearTimeout(timer)
+    subscribed.clear()
+    for (const [, entry] of pending) {
+      clearTimeout(entry.timer)
+      entry.reject(new CodexRequestError(reason))
+    }
+    pending.clear()
+  }
+
+  function request(method: string, params: Record<string, unknown>): Promise<any> {
+    const socket = ws
+    if (!socket) return Promise.reject(new CodexRequestError('not connected to the Codex app-server'))
+    const id = nextId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        reject(new CodexRequestError(`${method} got no answer within ${requestTimeoutMs} ms`))
+      }, requestTimeoutMs)
+      pending.set(id, { resolve, reject, timer })
+      socket.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }))
+    })
+  }
+
+  function release(threadId: string): void {
+    if (!subscribed.has(threadId)) return
+    clearTimeout(subscribed.get(threadId))
+    subscribed.delete(threadId)
+    request('thread/unsubscribe', { threadId }).catch((error) => {
+      log(`could not release thread ${threadId}: ${error.message}`)
+    })
+  }
+
+  function onMessage(raw: string): void {
+    let message: any
+    try {
+      message = JSON.parse(raw)
+    } catch {
+      return
+    }
+    if (message.id !== undefined && message.method === undefined) {
+      const entry = pending.get(message.id)
+      if (!entry) return
+      pending.delete(message.id)
+      clearTimeout(entry.timer)
+      if (message.error) {
+        entry.reject(new CodexRequestError(message.error.message ?? JSON.stringify(message.error), message.error.code))
+      } else {
+        entry.resolve(message.result)
+      }
+      return
+    }
+    if (message.method === 'turn/completed') {
+      const threadId = message.params?.threadId
+      if (typeof threadId === 'string') release(threadId)
+    }
+  }
+
+  function ensureConnected(): Promise<void> {
+    if (stopped) return Promise.reject(new CodexRequestError('the Codex client is stopped'))
+    // Checked first: the socket is open before the initialize handshake is done.
+    if (connecting) return connecting
+    if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve()
+    connecting = new Promise<void>((resolve, reject) => {
+      const socket = new WebSocket(wsUrl)
+      let opened = false
+      socket.onopen = () => {
+        opened = true
+        ws = socket
+        request('initialize', { clientInfo: { name: 'switchboard', version: '0.1.0' } })
+          .then(() => {
+            socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} }))
+            connecting = null
+            resolve()
+          })
+          .catch((error) => {
+            socket.close()
+            reject(error)
+          })
+      }
+      socket.onmessage = (event) => onMessage(String(event.data))
+      socket.onerror = () => {
+        if (!opened) {
+          connecting = null
+          reject(new CodexRequestError(`cannot reach the Codex app-server at ${wsUrl}`))
+        }
+      }
+      socket.onclose = () => {
+        if (ws === socket || !opened) dropConnection('the Codex app-server closed the connection')
+      }
+    })
+    return connecting
+  }
+
+  return {
+    async startThread({ cwd, model }) {
+      await ensureConnected()
+      const params: Record<string, unknown> = { approvalPolicy: 'never', cwd }
+      if (model) params.model = model
+      const result = await request('thread/start', params)
+      const threadId = result?.thread?.id
+      if (typeof threadId !== 'string' || !threadId) {
+        throw new CodexRequestError('thread/start returned no thread id')
+      }
+      subscribe(threadId)
+      return threadId
+    },
+
+    async startTurn(threadId, text) {
+      await ensureConnected()
+      const alreadySubscribed = subscribed.has(threadId)
+      if (!alreadySubscribed) {
+        await request('thread/resume', { threadId, approvalPolicy: 'never' })
+      }
+      subscribe(threadId)
+      try {
+        await request('turn/start', { threadId, input: [{ type: 'text', text }] })
+      } catch (error) {
+        // A thread resumed only for this turn would stay loaded with nobody
+        // waiting for a turn/completed to release it.
+        if (!alreadySubscribed) release(threadId)
+        throw error
+      }
+    },
+
+    stop() {
+      stopped = true
+      const socket = ws
+      dropConnection('the Codex client is stopped')
+      socket?.close()
+    },
+  }
+}

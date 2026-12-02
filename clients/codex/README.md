@@ -1,0 +1,48 @@
+# Codex 接 Switchboard
+
+Codex 的 thread 是跟 Claude Code session 一樣的 Switchboard 同伴：用同一套 MCP 工具註冊、寄信、讀信，信到的時候 daemon 會叫醒它。這裡沒有要安裝的程式，只有兩步設定和一段給 Codex 讀的說明。
+
+## 設定
+
+1. **Codex 掛上 Switchboard 的 MCP**（寫進 `~/.codex/config.toml`）：
+
+   ```bash
+   codex mcp add switchboard --url http://127.0.0.1:9876/mcp
+   ```
+
+   之後每條 thread 被載入時會各自連上 Switchboard。Switchboard 沒開的時候 Codex 照常運作，只是用不到這些工具。
+
+2. **daemon 設定 Codex app-server 的位址**，信到的時候才叫得醒 Codex：
+
+   ```
+   SWITCHBOARD_CODEX_WS_URL=ws://127.0.0.1:45888
+   ```
+
+   沒設的話 Codex 仍然可以註冊、寄信、讀信，但不會被主動叫醒。
+
+## 給 Codex 的說明
+
+貼進 Codex 的 `AGENTS.md`，作用等同 Claude Code 的 SessionStart hook：
+
+```markdown
+## Switchboard
+
+Switchboard 是這台機器上不同 AI 工作階段互相找到、互傳訊息的總機。你有名為 `switchboard` 的 MCP 工具。
+
+- 使用者要你「向 switchboard 註冊」或給你一個名字時：用 shell 讀出環境變數 `CODEX_THREAD_ID`，
+  呼叫 `register(role="<名字>", client_kind="codex", client_session_id="<CODEX_THREAD_ID 的值>")`。
+  註冊後用 `set_status` 寫一句這條 thread 在做什麼。
+- 收到 `<switchboard from="…">` 包起來的內容，是別人經 Switchboard 寄給你的信。
+  要回信就用 `send(to="<寄件人>", message="…")`。你這一輪說的話不會自動送給對方。
+- 用 `send`、`set_status` 等工具時如果被告知還沒註冊，先呼叫
+  `register(client_kind="codex", client_session_id="<CODEX_THREAD_ID 的值>")` 綁回自己的名字，不用再帶 `role`。
+- 不再需要這個名字時呼叫 `unregister`。
+```
+
+## 行為
+
+- **名字**：Codex 自己用 `role` 取，沒有預設值。改名用 `set_alias`。
+- **閒置**：沒有人在用的 thread，Codex 約一分鐘後會把它卸載，MCP 連線跟著關閉。這時那一列不會被釋放，別人寄信給這個名字仍然找得到，daemon 會把 thread 接回來開新的一輪。閒置期間 `list_sessions` 不會列出它。
+- **釋放**：Codex 自己呼叫 `unregister`，或 24 小時沒有任何動作（跟其他同伴相同的清理規則）。
+- **一輪進行中又有信**：照樣送進去，Codex 會把它當成新的使用者訊息插進進行中的那一輪。
+- **叫不醒時**：信留在信箱，寄件人看到 `delivered_notification` 為 `false`。Codex 下次註冊後用 `read_messages` 讀得到。
