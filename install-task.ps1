@@ -1,25 +1,30 @@
-# install-task.ps1 — registers start-daemon.ps1 as a Windows scheduled task (at logon)
+# install-task.ps1 - registers the scheduled task "Switchboard Daemon".
+# Run from an elevated PowerShell, as the user the daemon should run as.
+#
+# The task runs switchboard-daemon.cmd as that user with an S4U logon: no
+# stored password, no console, started at boot. Running as the user is what
+# lets the daemon reach sockets that are open to that user only, such as the
+# Codex app-server control socket.
 $ErrorActionPreference = 'Stop'
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$daemonScript = Join-Path $scriptDir 'start-daemon.ps1'
+$repo = Split-Path -Parent $MyInvocation.MyCommand.Definition
+$name = 'Switchboard Daemon'
 
-$action = New-ScheduledTaskAction `
-    -Execute 'powershell.exe' `
-    -Argument "-NoProfile -WindowStyle Hidden -File `"$daemonScript`""
+if (-not (Test-Path (Join-Path $repo 'switchboard-daemon.cmd'))) {
+    throw 'switchboard-daemon.cmd not found: copy switchboard-daemon.example.cmd and fill in the paths first'
+}
 
-$trigger = New-ScheduledTaskTrigger -AtLogOn
-
+$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c switchboard-daemon.cmd' -WorkingDirectory $repo
+$trigger = New-ScheduledTaskTrigger -AtStartup
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
-    -StartWhenAvailable
+    -StartWhenAvailable `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -MultipleInstances IgnoreNew
 
-Register-ScheduledTask `
-    -TaskName 'Switchboard MCP Daemon' `
-    -Action $action `
-    -Trigger $trigger `
-    -Settings $settings `
-    -Description 'Local MCP switchboard daemon for Claude Code session communication' `
-    -Force
+Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
+    -Description 'Switchboard daemon, run as the user' -Force | Out-Null
+Start-ScheduledTask -TaskName $name
 
-Write-Host "scheduled task 'Switchboard MCP Daemon' registered; will start at next logon"
+Write-Host "scheduled task '$name' registered and started"

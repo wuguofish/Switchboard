@@ -11,10 +11,13 @@ bun main.ts            # foreground
 powershell -File start-daemon.ps1  # detached background
 ```
 
-常駐部署掛成服務（設定範本 `switchboard-service.example.xml` / `switchboard.service.example`，
-安裝步驟見 README）。Windows 服務名 `switchboard-daemon`，**重啟要提權**；
-Linux 是 systemd user service，`systemctl --user restart switchboard` 不用提權。
-兩邊都要明寫 `SWITCHBOARD_DB`、`SWITCHBOARD_POLLER_STATE_DIR` 與
+常駐部署的安裝步驟見 README。Windows 用排程工作 `Switchboard Daemon`（`install-task.ps1`
+註冊，以使用者身分、S4U、無主控台執行 `switchboard-daemon.cmd`），**重啟要提權**：
+`Stop-ScheduledTask 'Switchboard Daemon'; Start-ScheduledTask 'Switchboard Daemon'`。
+要連 Codex 常駐程式的控制 socket 就必須用這個做法，因為那個 socket 只開給啟動它的帳號；
+不需要的話也可以掛成 WinSW 服務 `switchboard-daemon`（`switchboard-service.example.xml`，以 LocalSystem 執行）。
+Linux 是 systemd user service（`switchboard.service.example`），`systemctl --user restart switchboard` 不用提權。
+各種做法都要明寫 `SWITCHBOARD_DB`、`SWITCHBOARD_POLLER_STATE_DIR` 與
 `SWITCHBOARD_CLAUDE_DIR`——服務帳號的 `os.homedir()` 不是你的家目錄。漏填第一個
 會開到空資料庫，漏填第三個則是 socket 投遞找不到任何 session、alias 也不跟著
 改名，而且兩者都不會報錯。
