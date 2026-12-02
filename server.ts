@@ -979,7 +979,7 @@ export async function startServer(opts: {
 
       if (name === 'set_alias') {
         if (!currentSwitchboardId) {
-          throw new Error('session not registered; call register(cc_session_id=<your Claude Code session id>) first')
+          throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         }
         const alias = (args as Record<string, unknown>)?.alias as string
         if (!alias) {
@@ -1013,7 +1013,7 @@ export async function startServer(opts: {
       }
 
       if (name === 'send') {
-        if (!currentSwitchboardId) throw new Error('session not registered; call register(cc_session_id=<your Claude Code session id>) first')
+        if (!currentSwitchboardId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         const to = (args as Record<string, unknown>)?.to as string
         const message = (args as Record<string, unknown>)?.message as string
         const sender = findSessionById(db, currentSwitchboardId)
@@ -1076,7 +1076,7 @@ export async function startServer(opts: {
       }
 
       if (name === 'broadcast') {
-        if (!currentSwitchboardId) throw new Error('session not registered; call register(cc_session_id=<your Claude Code session id>) first')
+        if (!currentSwitchboardId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         const argsObj = (args as Record<string, unknown>) ?? {}
         const message = argsObj.message as string
         const scope = requireBroadcastScope(argsObj.scope)
@@ -1124,7 +1124,7 @@ export async function startServer(opts: {
       }
 
       if (name === 'read_messages') {
-        if (!currentSwitchboardId) throw new Error('session not registered; call register(cc_session_id=<your Claude Code session id>) first')
+        if (!currentSwitchboardId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         return {
           content: [{
             type: 'text',
@@ -1153,7 +1153,7 @@ export async function startServer(opts: {
 
       if (name === 'set_status') {
         if (!currentSwitchboardId) {
-          throw new Error('session not registered; call register(cc_session_id=<your Claude Code session id>) first')
+          throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         }
         const alias = findSessionById(db, currentSwitchboardId)?.alias ?? null
         if (alias === null) {

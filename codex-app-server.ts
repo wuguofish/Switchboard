@@ -8,7 +8,9 @@
  *
  * A thread the app-server has loaded keeps a full set of helper processes
  * alive until nobody subscribes to it, so every thread this client touches is
- * unsubscribed again when its turn completes.
+ * unsubscribed again: when its turn completes, or after `maxTurnMs` if that
+ * notification never arrives. The daemon runs for weeks; a thread that stayed
+ * subscribed would stay in memory for as long.
  */
 
 export class CodexRequestError extends Error {
@@ -38,9 +40,10 @@ interface Pending {
 
 export function connectCodexAppServer(
   wsUrl: string,
-  opts: { requestTimeoutMs?: number; log?: (line: string) => void } = {},
+  opts: { requestTimeoutMs?: number; maxTurnMs?: number; log?: (line: string) => void } = {},
 ): CodexAppServer {
   const requestTimeoutMs = opts.requestTimeoutMs ?? 30_000
+  const maxTurnMs = opts.maxTurnMs ?? 2 * 60 * 60 * 1000
   const log = opts.log ?? ((line: string) => process.stderr.write(`switchboard: codex ${line}\n`))
 
   let ws: WebSocket | null = null
@@ -48,12 +51,24 @@ export function connectCodexAppServer(
   let stopped = false
   let nextId = 1
   const pending = new Map<number, Pending>()
-  /** Threads this connection is subscribed to: started or resumed, not yet released. */
-  const subscribed = new Set<string>()
+  /**
+   * Threads this connection is subscribed to (started or resumed, not yet
+   * released), each with the timer that releases it if no turn/completed comes.
+   */
+  const subscribed = new Map<string, ReturnType<typeof setTimeout>>()
+
+  function subscribe(threadId: string): void {
+    clearTimeout(subscribed.get(threadId))
+    subscribed.set(threadId, setTimeout(() => {
+      log(`thread ${threadId} got no turn/completed within ${maxTurnMs} ms; releasing it`)
+      release(threadId)
+    }, maxTurnMs))
+  }
 
   function dropConnection(reason: string): void {
     ws = null
     connecting = null
+    for (const [, timer] of subscribed) clearTimeout(timer)
     subscribed.clear()
     for (const [, entry] of pending) {
       clearTimeout(entry.timer)
@@ -77,7 +92,9 @@ export function connectCodexAppServer(
   }
 
   function release(threadId: string): void {
-    if (!subscribed.delete(threadId)) return
+    if (!subscribed.has(threadId)) return
+    clearTimeout(subscribed.get(threadId))
+    subscribed.delete(threadId)
     request('thread/unsubscribe', { threadId }).catch((error) => {
       log(`could not release thread ${threadId}: ${error.message}`)
     })
@@ -110,8 +127,9 @@ export function connectCodexAppServer(
 
   function ensureConnected(): Promise<void> {
     if (stopped) return Promise.reject(new CodexRequestError('the Codex client is stopped'))
-    if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve()
+    // Checked first: the socket is open before the initialize handshake is done.
     if (connecting) return connecting
+    if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve()
     connecting = new Promise<void>((resolve, reject) => {
       const socket = new WebSocket(wsUrl)
       let opened = false
@@ -153,7 +171,7 @@ export function connectCodexAppServer(
       if (typeof threadId !== 'string' || !threadId) {
         throw new CodexRequestError('thread/start returned no thread id')
       }
-      subscribed.add(threadId)
+      subscribe(threadId)
       return threadId
     },
 
@@ -162,8 +180,8 @@ export function connectCodexAppServer(
       const alreadySubscribed = subscribed.has(threadId)
       if (!alreadySubscribed) {
         await request('thread/resume', { threadId, approvalPolicy: 'never' })
-        subscribed.add(threadId)
       }
+      subscribe(threadId)
       try {
         await request('turn/start', { threadId, input: [{ type: 'text', text }] })
       } catch (error) {

@@ -56,9 +56,9 @@ test('reports a thread that cannot be resumed with the server message', async ()
 })
 
 test('reports a refused turn and releases the thread it resumed for it', async () => {
-  fake.rejectNextTurn = 'the model is not available'
+  fake.rejectNextTurn = 'turn refused'
 
-  await expect(codex.startTurn('thread-2', 'hello')).rejects.toThrow('the model is not available')
+  await expect(codex.startTurn('thread-2', 'hello')).rejects.toThrow('turn refused')
   await waitFor(() => methods().includes('thread/unsubscribe'))
   expect(methods()).toEqual(['thread/resume', 'turn/start', 'thread/unsubscribe'])
 })
@@ -72,6 +72,18 @@ test('releases the thread when the turn completes', async () => {
 
   await waitFor(() => methods().includes('thread/unsubscribe'))
   expect(fake.requests.at(-1)).toEqual({ method: 'thread/unsubscribe', params: { threadId: 'thread-3' } })
+})
+
+test('releases a thread whose turn never reports completion', async () => {
+  fake.autoCompleteTurns = false
+  const impatient = connectCodexAppServer(fake.url, { maxTurnMs: 80, log: () => {} })
+
+  await impatient.startTurn('thread-stuck', 'hello')
+  expect(methods()).not.toContain('thread/unsubscribe')
+
+  await waitFor(() => methods().includes('thread/unsubscribe'))
+  expect(fake.requests.at(-1)).toEqual({ method: 'thread/unsubscribe', params: { threadId: 'thread-stuck' } })
+  impatient.stop()
 })
 
 test('more input for a thread with a turn in flight goes in without another resume', async () => {

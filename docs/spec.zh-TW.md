@@ -474,7 +474,8 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 - 條件：已設定 `SWITCHBOARD_CODEX_WS_URL`；收件人種類是 `codex`，有 thread 編號（`client_session_id`）與名字；目前沒有人為它掛著 `/poll`。
 - 做法：接起那條 thread（`thread/resume`），開一輪（`turn/start`），輸入是所有未讀信，文字格式與 3-3 寫進 inbox socket 的完全相同。
 - Codex 接受這一輪之後，把這些信標成已讀。接不起 thread 或 Codex 不接受時，信維持未讀，在 log 記下 Codex 回的原因。
-- 這一輪結束時通知 Codex 釋放這條 thread（`thread/unsubscribe`），否則 Codex 會一直把它留在記憶體裡。
+- 這一輪結束時通知 Codex 釋放這條 thread（`thread/unsubscribe`），否則 Codex 會一直把它留在記憶體裡。沒有收到結束通知的 thread，2 小時後一樣釋放。
+- Codex 接受這一輪之後才失敗的情況（例如模型不可用，錯誤在那一輪結束時才出現），信已經標成已讀，寄件人只會等不到回信。
 - 一輪進行中又有信：照樣送出新的一輪。Codex 會把它當成新的使用者訊息插進進行中的那一輪。
 - 第一次需要時才連線；斷線後下一次需要時重連。Codex app-server 沒開不影響 Switchboard 啟動。
 - Codex 用 `send` 自己回信。Switchboard 不會把那一輪的輸出轉給任何人。

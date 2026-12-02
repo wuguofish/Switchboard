@@ -163,10 +163,11 @@ flowchart
 - 在那條 thread 上開一輪，輸入就是這段文字。
 - Codex 接受這一輪之後，復用 `commitDelivery()` 把這些信標成已讀。對應 Claude Code「socket 收下寫入後標成已讀」。
 - 接不起 thread 或 Codex 不接受：信維持未讀，回傳未叫醒，寄件人看到的 `delivered_notification` 依現況規格 2-5 判定。不另外寄通知信，與 Claude Code 叫不醒時相同。
+- 須注意：Codex 接受這一輪之後才失敗的情況（例如模型不在帳號可用的清單，錯誤在那一輪結束時才出現），信已經標成已讀、`delivered_notification` 為 `true`，寄件人只會等不到回信。這與 Claude Code 收下 inbox socket 的寫入之後才出錯的情況相同。
 
 #### 3-3. 釋放 thread
 
-- 每一輪結束都通知 Codex 釋放這條 thread（`thread/unsubscribe`），做法照 `codex-bridge`。
+- 每一輪結束都通知 Codex 釋放這條 thread（`thread/unsubscribe`），做法照 `codex-bridge`。沒有收到結束通知的 thread，2 小時後一樣釋放。
 - 原因：Codex 每載入一條 thread 會啟動一整組輔助行程，沒有釋放的 thread 會一直佔著記憶體。
 
 #### 3-4. 一輪進行中又有信
@@ -203,7 +204,8 @@ flowchart
 #### 4-2. 失敗處理
 
 - 連不上 app-server 或開 thread 失敗：回工具錯誤，內容帶 Codex 回的原因。
-- 第一輪不被接受（例如模型不在帳號可用的清單）：回工具錯誤，內容帶 Codex 回的原因與已經開好的 `thread_id`。
+- 第一輪不被接受：回工具錯誤，內容帶 Codex 回的原因與已經開好的 `thread_id`。
+- 須注意：「模型不在帳號可用的清單」這類錯誤不會在這裡出現。Codex 會先接受這一輪，錯誤是在那一輪結束時才回報，這時工具已經回傳成功。
 
 ### 5. 設定
 
