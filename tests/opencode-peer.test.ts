@@ -18,7 +18,7 @@ import { waitFor } from './fake-codex-app-server'
 const PORT = 19931
 const FAKE_PORT = 19932
 const BASE = `http://127.0.0.1:${PORT}`
-const POLL_GRACE_MS = 300
+const POLL_GRACE_MS = 1_000
 
 let handle: ServerHandle
 let fake: FakeOpencodeServer

@@ -9,7 +9,7 @@ OpenCode 的 session 是跟 Claude Code 工作階段一樣的 Switchboard 同伴
 
 ## 安裝
 
-1. **OpenCode 掛上 Switchboard 的 MCP**（`~/.config/opencode/opencode.json`，伺服器名稱用 `switchboard`）：
+1. **OpenCode 掛上 Switchboard 的 MCP**（`~/.config/opencode/opencode.json` 或 `opencode.jsonc`，伺服器名稱用 `switchboard`）：
 
    ```json
    {
@@ -21,7 +21,7 @@ OpenCode 的 session 是跟 Claude Code 工作階段一樣的 Switchboard 同伴
 
    OpenCode 裡的工具名稱是 `<伺服器名稱>_<工具名>`，例如 `switchboard_send`。伺服器名稱不是 `switchboard` 的話，啟動 OpenCode 前設 `SWITCHBOARD_MCP_NAME=<名稱>`，外掛才認得出哪些是 Switchboard 的工具。
 
-2. **身分外掛**放在全域外掛目錄，每一種 OpenCode 行程（headless server、`opencode attach`、直接開的畫面）都會載入：
+2. **身分外掛**放在全域外掛目錄，每一種 OpenCode 行程（headless server、`opencode attach`、直接開的畫面）都會載入。舊版放在 `~/.opencode/plugins/`，那是家目錄這個「專案」的外掛目錄，只有工作目錄在家目錄底下的行程會載入；全域目錄依 OpenCode 文件是 `~/.config/opencode/plugins/`（換位置之後請照「手動驗收」第 1、4 步確認直接開的畫面也有帶上身分）：
 
    ```bash
    mkdir -p ~/.config/opencode/plugins
