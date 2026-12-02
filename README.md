@@ -105,8 +105,15 @@ powershell -ExecutionPolicy Bypass -File install-task.ps1
 
 This registers and starts the task `Switchboard Daemon` (S4U logon).
 `switchboard-daemon.cmd` sets the environment, runs the daemon and starts it
-again whenever it exits. To restart it, from an elevated shell:
-`Stop-ScheduledTask 'Switchboard Daemon'; Start-ScheduledTask 'Switchboard Daemon'`.
+again three seconds after it exits. So to restart the daemon, end its process
+from an elevated shell and let the script bring it back:
+
+```powershell
+Stop-Process -Id (Get-NetTCPConnection -LocalPort 9876 -State Listen).OwningProcess -Force
+```
+
+`Stop-ScheduledTask` ends the script but leaves the daemon running, so to stop
+it for good, stop the task first and then end the process the same way.
 
 Run the daemon as yourself when it has to reach something that is open to your
 account only. The Codex app-server control socket is one: a daemon running as

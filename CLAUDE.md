@@ -12,8 +12,8 @@ powershell -File start-daemon.ps1  # detached background
 ```
 
 常駐部署的安裝步驟見 README。Windows 用排程工作 `Switchboard Daemon`（`install-task.ps1`
-註冊，以使用者身分、S4U、無主控台執行 `switchboard-daemon.cmd`），**重啟要提權**：
-`Stop-ScheduledTask 'Switchboard Daemon'; Start-ScheduledTask 'Switchboard Daemon'`。
+註冊，以使用者身分、S4U、無主控台執行 `switchboard-daemon.cmd`）。**重啟要提權**，做法是結束佔用 9876 的
+`bun` 行程，腳本三秒後會重新啟動它；`Stop-ScheduledTask` 只停掉腳本，daemon 本體不會跟著結束。
 要連 Codex 常駐程式的控制 socket 就必須用這個做法，因為那個 socket 只開給啟動它的帳號；
 不需要的話也可以掛成 WinSW 服務 `switchboard-daemon`（`switchboard-service.example.xml`，以 LocalSystem 執行）。
 Linux 是 systemd user service（`switchboard.service.example`），`systemctl --user restart switchboard` 不用提權。
