@@ -83,6 +83,7 @@ Environment variables (all optional):
 | `SWITCHBOARD_DB` | `<homedir>/.claude/switchboard.db` | SQLite file path |
 | `SWITCHBOARD_POLLER_STATE_DIR` | `<homedir>/.claude` | Directory for poller state/lock files |
 | `SWITCHBOARD_CLAUDE_DIR` | `<homedir>/.claude` | Claude Code's home: socket delivery and alias mirroring read `sessions/`, the startup check reads `settings.json` |
+| `SWITCHBOARD_CODEX_WS_URL` | unset | WebSocket address of the Codex app-server (e.g. `ws://127.0.0.1:45888`). Codex peers are woken only when it is set |
 | `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | Local line-gateway that carries `<peer>:<alias>` sends to another machine |
 
 ### Run as a service (recommended)
@@ -224,13 +225,17 @@ native SendMessage already reaches.
 
 Without `register`, the session stays anonymous; `send` and `broadcast` cannot reach it, and the Stop-hook shim exits immediately on every turn (nothing to poll for).
 
+## Wire up Codex
+
+A Codex thread is a peer like a Claude Code session and uses the same MCP tools. Once Codex has Switchboard attached as an MCP server, a thread registers itself with `register(role, client_kind="codex", client_session_id=<thread id>)`; with `SWITCHBOARD_CODEX_WS_URL` set, mail for it is forwarded as a turn on that thread through the Codex app-server, carrying the same payload a Claude Code inbox socket receives. Setup and the text to give Codex are in [`clients/codex/`](clients/codex/README.md) (zh-TW).
+
 ## MCP tools
 
 Each tool takes JSON arguments; responses are JSON inside a `content[0].text` text block.
 
 | Tool | Arguments | Returns |
 |------|-----------|---------|
-| `register` | `role?`, `cc_session_id?`, `client_kind?`, `client_session_id?` | `{session_id, alias, anonymous}` — with `cc_session_id`, the alias is the Claude Code session name when the session has one; `role` is the placeholder until then. `client_kind` and `client_session_id` together claim a row that was registered over HTTP |
+| `register` | `role?`, `cc_session_id?`, `client_kind?`, `client_session_id?` | `{session_id, alias, anonymous}` — with `cc_session_id`, the alias is the Claude Code session name when the session has one; `role` is the placeholder until then. with `client_kind` and `client_session_id` together: `codex` lets a Codex thread register itself (`role` required the first time); other kinds claim a row that was registered over HTTP |
 | `set_alias` | `alias` | `{old_alias, new_alias}` — refused on a named Claude Code session (rename the session instead) |
 | `send` | `to`, `message` | `{message_id, delivered_notification}` |
 | `broadcast` | `message`, `scope?` | `{broadcast_id, recipient_count, notified_count}` |
@@ -248,7 +253,7 @@ Each tool takes JSON arguments; responses are JSON inside a `content[0].text` te
 - `same_kind` — sessions sharing the sender's `client_kind`, across cwds
 - `same_cwd` — sessions sharing the sender's registered `cwd`, across kinds; if either side's cwd is NULL there is no match
 
-Recipients of kind `codex` or `opencode` are only written to when they are online at insert time — offline peers of these kinds accumulate **no** broadcast backlog. Claude Code and external recipients keep durable offline mailboxes. `recipient_count` and `notified_count` are both derived from the same filtered recipient set.
+Recipients of kind `opencode` are only written to when they are online at insert time — offline OpenCode peers accumulate **no** broadcast backlog. Claude Code and external recipients keep durable offline mailboxes. `recipient_count` and `notified_count` are both derived from the same filtered recipient set.
 
 ## HTTP endpoints
 
@@ -435,6 +440,7 @@ connections.ts           # in-memory ConnectionRegistry for push callbacks
 waiters.ts               # UnreadWaiterRegistry — kind-qualified, shared by /poll and /monitor
 retention.ts             # periodic expired-message + stale-session cleanup
 aliases.ts               # alias collision handling + target resolution
+codex-app-server.ts      # client for the Codex app-server: open a thread, start a turn on one
 inbox-socket.ts          # finds a Claude Code session's inbox socket and writes to it
 inbox-delivery.ts        # the message payload a wake carries
 session-names.ts         # reads Claude Code's sessions directory (session name, pid)
@@ -449,7 +455,7 @@ install-task.ps1         # registers the Windows scheduled task (legacy)
 start-daemon.ps1         # launches the daemon detached in the background
 switchboard-service.example.xml  # WinSW template for the Windows service
 switchboard.service.example      # systemd user-service template for Linux
-clients/                 # bundled clients: cc-channel, opencode-plugin
+clients/                 # bundled clients: cc-channel, opencode-plugin, codex (instructions only)
 skills/                  # switchboard-collaboration skill for Claude Code
 docs/                    # spec of current behaviour (zh-TW), feature specs, plans
 tests/                   # bun:test suites

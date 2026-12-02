@@ -144,16 +144,21 @@ PR 標題：`docs: 現況規格、Codex 同伴規格與計畫`
 
 ## PR 2：Codex 註冊與叫醒
 
+> 實作時與下面寫的不同之處：
+> - Codex 相關的整合測試放在獨立的 `tests/codex-peer.test.ts`，沒有加進 `tests/integration.test.ts`。
+> - `register` 只替 `codex` 建立列。`opencode`、`external` 維持只能認領，因為 OpenCode 的列由外掛持有（前置修正 #37 把它從 `codex` 分出來）。
+> - `CodexAppServer` 沒有 `onDone` 回呼：這一輪結束時由用戶端自己釋放 thread，呼叫端不需要知道。
+> - 任務 4 步驟 4 的實測是用腳本對暫時的 app-server 開 thread 來做，不是從 Codex 桌面版。結果：thread 自己註冊並設定狀態；閒置被卸載後收到信，`delivered_notification` 為 true，15 秒後收到它用 `send` 寄回的信，寄件人是它註冊的名字。
 ### 任務 2：把 `CodexClient` 搬進來
 
 **檔案：** 新增 `codex-app-server.ts`、`tests/fake-codex-app-server.ts`、`tests/codex-app-server.test.ts`
 
-- [ ] **步驟 1：寫測試用的假 app-server**
+- [x] **步驟 1：寫測試用的假 app-server**
 
 用 `Bun.serve` 的 WebSocket 伺服器，回應 `thread/start`、`thread/resume`、`turn/start`、`thread/unsubscribe`，並依測試設定送出 `turn/completed`。可設定：某條 thread 不存在、下一輪被拒絕、一輪停住不結束；並記錄收到的每個請求。
 訊息欄位以 `codex-bridge/server.py` 的 `_dispatch()` 與任務 0 的紀錄為準。
 
-- [ ] **步驟 2：寫測試（先看它失敗）**
+- [x] **步驟 2：寫測試（先看它失敗）**
 
 | 測試名稱 | 斷言 |
 |---|---|
@@ -167,7 +172,7 @@ PR 標題：`docs: 現況規格、Codex 同伴規格與計畫`
 執行：`bun test tests/codex-app-server.test.ts`
 預期：失敗（模組不存在）。
 
-- [ ] **步驟 3：實作**
+- [x] **步驟 3：實作**
 
 對外介面：
 
@@ -183,7 +188,7 @@ export function connectCodexAppServer(wsUrl: string): CodexAppServer
 
 連線、請求編號、等回應、分派通知、`thread/unsubscribe` 的時機都照 `CodexClient`。跟原版不同的只有兩點：`startTurn` 不等這一輪跑完；不同 thread 的輪是否同時跑，依任務 0 步驟 4 的結果。
 
-- [ ] **步驟 4：跑測試**
+- [x] **步驟 4：跑測試**
 
 執行：`bun test tests/codex-app-server.test.ts`
 預期：六個全部通過。
@@ -192,7 +197,7 @@ export function connectCodexAppServer(wsUrl: string): CodexAppServer
 
 **檔案：** 修改 `server.ts`（`register` 工具的認領分支）、`tests/integration.test.ts`
 
-- [ ] **步驟 1：寫測試（先看它失敗）**
+- [x] **步驟 1：寫測試（先看它失敗）**
 
 | 測試名稱 | 斷言 |
 |---|---|
@@ -205,19 +210,19 @@ export function connectCodexAppServer(wsUrl: string): CodexAppServer
 | `a codex peer sends and reads mail with the same tools` | 註冊後 `send` 給另一個同伴，對方看到的 `sender_alias` 是它的名字；別人寄給它的信用 `read_messages` 讀得到 |
 | `register does not create claude_code rows on this path` | `client_kind: "claude_code"` 而且列不存在時回原本的錯誤 |
 
-- [ ] **步驟 2：實作**
+- [x] **步驟 2：實作**
 
 認領分支裡，`findSessionByClientSessionId` 找不到、而且 `client_kind` 不是 `claude_code` 時：`role` 為空就丟錯，否則呼叫 `registerClientSession(db, { alias: role, client_kind, client_session_id })` 建立，之後照原本的流程綁定。
 把 `ownsLifecycle` 拆成 `releaseOnClose` 與 `releaseOnUnregister` 兩個旗標（規格 2-2 的表）：Claude Code 兩者皆真；認領 `claude_code` 以外、由別人用 HTTP 註冊的列兩者皆假（現況）；Codex 自己建立或重新綁回自己的列時，前者假、後者真。
 分辨「Codex 自己的列」與「別人用 HTTP 註冊後被認領的列」：種類為 `codex` 的列一律視為自己的；`external` 維持現況的認領。
 
-- [ ] **步驟 3：`bun test`，全部通過**
+- [x] **步驟 3：`bun test`，全部通過**
 
 ### 任務 4：叫醒 Codex 同伴
 
 **檔案：** 修改 `server.ts`（`startServer` 的選項、`wakeIfUnwatched`）、`main.ts`、`tests/integration.test.ts`
 
-- [ ] **步驟 1：寫測試（先看它失敗）**
+- [x] **步驟 1：寫測試（先看它失敗）**
 
 啟動測試伺服器時傳入 `codexWsUrl`，指向假 app-server。
 
@@ -230,7 +235,7 @@ export function connectCodexAppServer(wsUrl: string): CodexAppServer
 | `a codex peer with an active /poll is not forwarded` | 有人掛著 `/poll` 時假伺服器沒有收到任何請求 |
 | `without codexWsUrl nothing is forwarded` | 不傳 `codexWsUrl` 時假伺服器沒有收到任何請求，既有測試全部通過 |
 
-- [ ] **步驟 2：實作**
+- [x] **步驟 2：實作**
 
 - `startServer` 的選項加 `codexWsUrl?`；`main.ts` 讀 `SWITCHBOARD_CODEX_WS_URL`。有設定才建立 `CodexAppServer`。
 - `wakeIfUnwatched` 開頭原本是「不是 `claude_code` 就回 false」，改成依種類分派；`codex` 的分支：
@@ -255,17 +260,17 @@ async function wakeCodex(recipient: SessionRow): Promise<boolean> {
 - 廣播的收件人篩選拿掉 `recipient.client_kind !== 'codex' || isSessionOnline(...)` 這個條件（規格 3-6）。
 - `pendingDelivery`、`commitDelivery`、`inboxDeliveryText` 都是現有函式，不改。
 
-- [ ] **步驟 3：跑全部測試**
+- [x] **步驟 3：跑全部測試**
 
 執行：`bun test && bunx tsc --noEmit`
 預期：全部通過。
 
-- [ ] **步驟 4：對真的 Codex 驗一次**
+- [x] **步驟 4：對真的 Codex 驗一次**
 
 操作：用暫時的 Switchboard（設定同任務 0，加上 `SWITCHBOARD_CODEX_WS_URL`）。請維護者在 Codex 桌面版開的 thread 裡說「向 switchboard 註冊成 測試名字」，再從一個 Claude Code 工作階段用 `send` 寄信給「測試名字」，請它回信。
 預期：那條 thread 出現新的一輪；寄信的工作階段收到它用 `send` 寄回的信，寄件人是「測試名字」。
 
-- [ ] **步驟 5：`clients/codex/README.md`、兩份 README 的「接 Codex」、更新現況規格，commit，開 PR**
+- [x] **步驟 5：`clients/codex/README.md`、兩份 README 的「接 Codex」、更新現況規格，commit，開 PR**
 
 `clients/codex/README.md`：掛法、可貼進 `AGENTS.md` 的說明（什麼時候註冊、用 `CODEX_THREAD_ID` 取得 thread 編號、怎麼回信）、任務 0 步驟 7 記下的代價。
 現況規格：1-1、1-3、2-4、3-1、3-2 併入本次的規則；刪掉 G6、G11、G13；G3 改成只剩 Codex 以外的產品。

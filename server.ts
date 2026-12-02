@@ -29,6 +29,7 @@ import { crossSessionInboundSetting, inboxWakeText, wakeInboxSocket } from './in
 import { inboxDeliveryLine, inboxDeliveryText, type InboxDelivery } from './inbox-delivery'
 import { isProcessAlive, readSessionRecords, sessionNameFor } from './session-names'
 import { peerPidForClientPort } from './peer-pid'
+import { connectCodexAppServer, type CodexAppServer } from './codex-app-server'
 import { defaultSessionsDir } from './inbox-socket'
 import type { BroadcastScope, ClientKind, SessionRow } from './types'
 import { isSessionOnline } from './online'
@@ -49,7 +50,7 @@ interface SessionEntry {
 
 const CLIENT_KINDS: readonly ClientKind[] = ['claude_code', 'codex', 'opencode', 'external']
 /** Kinds whose offline peers get no broadcast copy: nobody reads their backlog later. */
-const NO_OFFLINE_BROADCAST_KINDS: readonly ClientKind[] = ['codex', 'opencode']
+const NO_OFFLINE_BROADCAST_KINDS: readonly ClientKind[] = ['opencode']
 const BROADCAST_SCOPES: readonly BroadcastScope[] = ['all', 'same_kind', 'same_cwd']
 /** Counted in code points, so one CJK character or emoji is one character. */
 const STATUS_MAX_CHARS = 200
@@ -191,12 +192,19 @@ export async function startServer(opts: {
    */
   peerRelayUrl?: string
   fetchImpl?: typeof fetch
+  /**
+   * WebSocket address of the Codex app-server. With it, mail for a codex peer
+   * is forwarded as a turn on its thread; without it codex rows are only
+   * reachable through their own MCP connection or /poll.
+   */
+  codexWsUrl?: string
 }): Promise<ServerHandle> {
   const db: Database = openDatabase(opts.dbPath)
   const deliverContentOverSocket =
     opts.deliverContentOverSocket ?? (crossSessionInboundSetting() === 'accept')
   const sessionsDir = opts.sessionsDir ?? defaultSessionsDir()
   const peerRelayUrl = opts.peerRelayUrl ?? process.env.SWITCHBOARD_PEER_RELAY_URL ?? DEFAULT_PEER_RELAY_URL
+  const codex: CodexAppServer | null = opts.codexWsUrl ? connectCodexAppServer(opts.codexWsUrl) : null
 
   /**
    * Claude Code rows follow the sessions directory. Runs whenever anyone uses
@@ -345,6 +353,7 @@ export async function startServer(opts: {
    * skipped here.
    */
   async function wakeIfUnwatched(recipient: SessionRow | null): Promise<boolean> {
+    if (recipient?.client_kind === 'codex') return wakeCodex(recipient)
     if (!recipient || recipient.client_kind !== 'claude_code') return false
     if (!recipient.client_session_id || !recipient.alias) return false
     if (waiters.isPolling('claude_code', recipient.client_session_id)) return false
@@ -358,6 +367,27 @@ export async function startServer(opts: {
       process.stderr.write(`switchboard: socket wake skipped for ${recipient.alias}: ${result.reason}\n`)
     }
     return result.delivered
+  }
+
+  /**
+   * The codex counterpart of the socket wake: a Codex thread has no inbox
+   * socket, so its mail goes in as a turn started through the app-server.
+   * Same payload, same rule for marking it read (once the other side has
+   * accepted it), same skip when something is already polling for the row.
+   */
+  async function wakeCodex(recipient: SessionRow): Promise<boolean> {
+    if (!codex || !recipient.client_session_id || !recipient.alias) return false
+    if (waiters.isPolling('codex', recipient.client_session_id)) return false
+    const delivery = pendingDelivery(recipient)
+    if (!delivery) return false
+    try {
+      await codex.startTurn(recipient.client_session_id, inboxDeliveryText(delivery))
+    } catch (err) {
+      process.stderr.write(`switchboard: codex wake skipped for ${recipient.alias}: ${err instanceof Error ? err.message : err}\n`)
+      return false
+    }
+    commitDelivery(delivery)
+    return true
   }
 
   async function handleRegister(req: Request): Promise<Response> {
@@ -600,7 +630,10 @@ export async function startServer(opts: {
     let currentSwitchboardId: string | null = null
     let currentGeneration: number | null = null
     let currentPushCallback: PushCallback | null = null
-    let currentOwnsLifecycle = true
+    // Whether this connection releases its row when it closes, and when it
+    // calls unregister. See bindConnection.
+    let currentReleaseOnClose = true
+    let currentReleaseOnUnregister = true
 
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
@@ -621,7 +654,7 @@ export async function startServer(opts: {
         if (currentPushCallback) {
           registry.unregister(currentSwitchboardId, currentPushCallback)
         }
-        if (currentOwnsLifecycle && currentGeneration !== null) {
+        if (currentReleaseOnClose && currentGeneration !== null) {
           releaseSessionIfGeneration(db, currentSwitchboardId, currentGeneration)
         }
       }
@@ -632,11 +665,23 @@ export async function startServer(opts: {
       { capabilities: { tools: {} } }
     )
 
-    /** Tie this MCP connection to a switchboard row: notifications, liveness, release on close. */
-    function bindConnection(sessionId: string, generation: number, ownsLifecycle: boolean): void {
+    /**
+     * Tie this MCP connection to a switchboard row: notifications, liveness,
+     * and who releases the row.
+     *   - A Claude Code session owns its row: closing the connection or calling
+     *     unregister releases it (the name mirror revives it while the process
+     *     lives).
+     *   - A Codex thread owns its row too, but its connection closes whenever
+     *     the app-server unloads the idle thread, and nothing can revive the
+     *     row then. So closing keeps the row and only unregister releases it.
+     *   - A claimed row belongs to whoever registered it over HTTP (the
+     *     OpenCode plugin): this connection never releases it.
+     */
+    function bindConnection(sessionId: string, generation: number, releases: { onClose: boolean; onUnregister: boolean }): void {
       currentSwitchboardId = sessionId
       currentGeneration = generation
-      currentOwnsLifecycle = ownsLifecycle
+      currentReleaseOnClose = releases.onClose
+      currentReleaseOnUnregister = releases.onUnregister
       if (transport.sessionId) {
         mcpSessionToSwitchboard.set(transport.sessionId, sessionId)
       }
@@ -680,7 +725,7 @@ export async function startServer(opts: {
         client_kind: 'claude_code',
         client_session_id: ccSessionId,
       })
-      bindConnection(row.id, row.generation, true)
+      bindConnection(row.id, row.generation, { onClose: true, onUnregister: true })
       mirrorSessionNames()
       process.stderr.write(`switchboard: connection bound to ${findSessionById(db, row.id)?.alias ?? row.id} by peer process\n`)
       return true
@@ -712,11 +757,11 @@ export async function startServer(opts: {
               client_kind: {
                 type: 'string',
                 enum: CLIENT_KINDS,
-                description: 'Optional peer client kind to claim an existing HTTP-registered peer row. Must be supplied with client_session_id.',
+                description: 'Optional peer client kind, supplied with client_session_id. "codex": a Codex thread registers itself (role required the first time) or rebinds to its row. Other kinds: claim a row that was registered over HTTP.',
               },
               client_session_id: {
                 type: 'string',
-                description: 'Optional peer client session id to claim an existing HTTP-registered peer row. Must be supplied with client_kind.',
+                description: 'Optional peer client session id, supplied with client_kind. For codex this is the thread id (CODEX_THREAD_ID).',
               },
             },
             required: [],
@@ -851,7 +896,7 @@ export async function startServer(opts: {
 
         let sessionId: string
         let generation: number
-        let ownsLifecycle = true
+        let releases = { onClose: true, onUnregister: true }
 
         if (clientKindArg !== undefined || clientSessionIdArg !== undefined) {
           if (cc_session_id) {
@@ -863,11 +908,21 @@ export async function startServer(opts: {
           if (typeof clientSessionIdArg !== 'string' || clientSessionIdArg.trim() === '') {
             throw new Error('client_session_id is required and must be a non-empty string')
           }
-          const claimed = findSessionByClientSessionId(
+          const isCodex = clientKindArg === 'codex'
+          let claimed = findSessionByClientSessionId(
             db,
             clientKindArg as ClientKind,
             clientSessionIdArg.trim(),
           )
+          if (!claimed && isCodex) {
+            // A Codex thread registers itself here; nothing registers it over HTTP first.
+            if (role === null) throw new Error('role is required to register a codex thread that has no row yet')
+            claimed = registerClientSession(db, {
+              alias: role,
+              client_kind: 'codex',
+              client_session_id: clientSessionIdArg.trim(),
+            })
+          }
           if (!claimed) {
             throw new Error('session not found for client identity')
           }
@@ -876,7 +931,7 @@ export async function startServer(opts: {
           }
           sessionId = claimed.id
           generation = claimed.generation
-          ownsLifecycle = false
+          releases = { onClose: false, onUnregister: isCodex }
           updateLastActivity(db, sessionId)
         } else if (cc_session_id) {
           // Durable Claude Code identities share the same generation-aware
@@ -902,7 +957,7 @@ export async function startServer(opts: {
         }
 
         mirrorSessionNames()  // a just-created row gets its name before the response
-        bindConnection(sessionId, generation, ownsLifecycle)
+        bindConnection(sessionId, generation, releases)
 
         const finalAlias = findSessionById(db, sessionId)?.alias ?? null
         const anonymous = finalAlias === null
@@ -924,7 +979,7 @@ export async function startServer(opts: {
 
       if (name === 'set_alias') {
         if (!currentSwitchboardId) {
-          throw new Error('session not registered; call register(cc_session_id=<your Claude Code session id>) first')
+          throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         }
         const alias = (args as Record<string, unknown>)?.alias as string
         if (!alias) {
@@ -958,7 +1013,7 @@ export async function startServer(opts: {
       }
 
       if (name === 'send') {
-        if (!currentSwitchboardId) throw new Error('session not registered; call register(cc_session_id=<your Claude Code session id>) first')
+        if (!currentSwitchboardId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         const to = (args as Record<string, unknown>)?.to as string
         const message = (args as Record<string, unknown>)?.message as string
         const sender = findSessionById(db, currentSwitchboardId)
@@ -1021,7 +1076,7 @@ export async function startServer(opts: {
       }
 
       if (name === 'broadcast') {
-        if (!currentSwitchboardId) throw new Error('session not registered; call register(cc_session_id=<your Claude Code session id>) first')
+        if (!currentSwitchboardId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         const argsObj = (args as Record<string, unknown>) ?? {}
         const message = argsObj.message as string
         const scope = requireBroadcastScope(argsObj.scope)
@@ -1069,7 +1124,7 @@ export async function startServer(opts: {
       }
 
       if (name === 'read_messages') {
-        if (!currentSwitchboardId) throw new Error('session not registered; call register(cc_session_id=<your Claude Code session id>) first')
+        if (!currentSwitchboardId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         return {
           content: [{
             type: 'text',
@@ -1098,7 +1153,7 @@ export async function startServer(opts: {
 
       if (name === 'set_status') {
         if (!currentSwitchboardId) {
-          throw new Error('session not registered; call register(cc_session_id=<your Claude Code session id>) first')
+          throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         }
         const alias = findSessionById(db, currentSwitchboardId)?.alias ?? null
         if (alias === null) {
@@ -1147,16 +1202,17 @@ export async function startServer(opts: {
         }
         const priorAlias = findSessionById(db, currentSwitchboardId)?.alias ?? null
         const released =
-          currentOwnsLifecycle &&
+          currentReleaseOnUnregister &&
           currentGeneration !== null &&
           releaseSessionIfGeneration(db, currentSwitchboardId, currentGeneration)
-        const status = currentOwnsLifecycle
+        const status = currentReleaseOnUnregister
           ? (released ? 'released' : 'stale_ignored')
           : 'unbound'
         currentSwitchboardId = null
         currentGeneration = null
         currentPushCallback = null
-        currentOwnsLifecycle = true
+        currentReleaseOnClose = true
+        currentReleaseOnUnregister = true
         return {
           content: [
             {
@@ -1652,6 +1708,7 @@ export async function startServer(opts: {
     async stop(): Promise<void> {
       // Stop retention loop first (before closing DB)
       retention.stop()
+      codex?.stop()
 
       // Release any /poll long-polls so their handlers return promptly.
       waiters.cancelAll()
