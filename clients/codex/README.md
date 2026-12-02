@@ -39,6 +39,16 @@ Switchboard 是這台機器上不同 AI 工作階段互相找到、互傳訊息�
 - 不再需要這個名字時呼叫 `unregister`。
 ```
 
+## 從 Claude Code 開一條新的 Codex thread
+
+daemon 設了 `SWITCHBOARD_CODEX_WS_URL` 之後，已註冊的 session 多一個工具：
+
+```
+start_codex_thread(message="請向 switchboard 註冊成 <名字>，然後…", cwd="/絕對路徑")
+```
+
+它開一條新的 thread、把 `message` 當第一輪送進去，Codex 一接受就回傳 `{thread_id}`。新的 thread 還沒註冊，所以要它用什麼名字寫在 `message` 裡；它註冊之後用 `send` 回信，之後找它也是用 `send`。
+
 ## 行為
 
 - **名字**：Codex 自己用 `role` 取，沒有預設值。改名用 `set_alias`。
