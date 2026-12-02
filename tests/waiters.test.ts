@@ -174,3 +174,29 @@ test('polling keys cannot collide through delimiters in identities or owner toke
   secondAbort.abort()
   await second
 })
+
+test('a finished poll still counts as polling within the grace period', async () => {
+  const reg = new UnreadWaiterRegistry(1_000)
+  await reg.wait('sess', 'opencode', 'oc', 10)
+  expect(reg.isPolling('opencode', 'oc')).toBe(true)
+  expect(reg.isPolling('claude_code', 'oc')).toBe(false)
+})
+
+test('the grace period ends', async () => {
+  const reg = new UnreadWaiterRegistry(30)
+  await reg.wait('sess', 'claude_code', 'cc', 10)
+  await Bun.sleep(40)
+  expect(reg.isPolling('claude_code', 'cc')).toBe(false)
+})
+
+test('notePoll counts a poll that never waited', () => {
+  const reg = new UnreadWaiterRegistry(1_000)
+  reg.notePoll('opencode', 'oc')
+  expect(reg.isPolling('opencode', 'oc')).toBe(true)
+})
+
+test('without a grace period notePoll changes nothing', () => {
+  const reg = new UnreadWaiterRegistry()
+  reg.notePoll('opencode', 'oc')
+  expect(reg.isPolling('opencode', 'oc')).toBe(false)
+})
