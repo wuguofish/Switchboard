@@ -26,6 +26,9 @@ OpenCode 把 Switchboard 掛成 MCP 伺服器之後，拿到的工具與 Claude 
 | 名字向 OpenCode server 查，不是讀本機檔案 | OpenCode 的 session 標題存在它自己的資料裡，由 server 的介面給出 | 第 2 節 |
 | 直接開 `opencode` 的畫面，由 TUI 外掛在自己的行程開一輪 | 那支行程沒有對外的入口；從別支 server 開的一輪，畫面要重開才看得到（#38 實測） | 第 4 節 |
 | 連線關閉時不釋放任何列 | 連線是整個 server 的，不是某個 session 的 | 2-4 |
+| 有信時不做 MCP 推播通知 | 共用連線分不出通知是給哪個 session 的 | 3-1 |
+| 連線上出現過 `opencode` 身分後，沒帶身分的呼叫被拒絕 | 共用連線上以連線認人會掛錯名字 | 1-2 |
+| 閒置超過 5 分鐘在 `list_sessions` 顯示離線，但寄信仍叫得醒 | session 閒置時沒有行程或連線可以代表它還在；與 Codex 的 thread 相同 | 2-3。要不要另外處理，待決定 |
 
 拿掉的東西：
 
@@ -52,7 +55,7 @@ OpenCode 把 Switchboard 掛成 MCP 伺服器之後，拿到的工具與 Claude 
 
 | 資料結構 | 用途 | 主要欄位 |
 |---|---|---|
-| `sessions` 表 | OpenCode 同伴的列 | `client_kind`（固定 `opencode`）、`client_session_id`（OpenCode 的 session 編號）、`alias`、`last_seen_at`、`owner_token`、`owner_seen_at`（TUI 門鈴，見第 4 節） |
+| `sessions` 表 | OpenCode 同伴的列 | `client_kind`（固定 `opencode`）、`client_session_id`（OpenCode 的 session 編號）、`alias`、`last_seen_at` |
 | 工具參數 `client_kind`、`client_session_id` | 外掛帶上的身分 | 沿用 `register` 既有的一對名字；不寫進其他工具的 `inputSchema` |
 | OpenCode server | 開一輪、查 session | `POST /session/{id}/prompt_async`、`GET /session` |
 
@@ -83,8 +86,8 @@ flowchart TD
   mail[信寫進資料庫] --> kind{收件人種類}
   kind -- opencode --> cfg{已設定 OpenCode server 位址，而且收件人有 session 編號與名字？}
   cfg -- 否 --> stay[維持未讀]
-  cfg -- 是 --> tui{這一列目前由 TUI 門鈴負責？}
-  tui -- 是 --> poll[讓 TUI 的等待返回，由它在自己的行程開一輪]
+  cfg -- 是 --> tui{有人正替這一列掛著 /poll，或 15 秒內掛過？}
+  tui -- 是 --> poll[讓那個等待返回，由 TUI 在自己的行程開一輪]
   tui -- 否 --> post[POST /session/id/prompt_async，內容是 inboxDeliveryText]
   post -- 204 --> read[標已讀]
   post -- 失敗 --> stay
@@ -104,6 +107,7 @@ flowchart TD
 
 - 任何工具的參數帶著 `client_kind="opencode"` 與非空的 `client_session_id` 時，daemon 用這一對決定是哪一列。這條 MCP 連線不綁定任何列。
 - 只有 `opencode` 走這條規則。參數帶著其他種類時，`register` 以外的工具照現況忽略它。
+- 這條連線已經綁定某一列時（Claude Code 或 Codex 的連線），參數裡的 `opencode` 身分不採用，回工具錯誤。模型自己亂填不會讓它變成別人。
 - `register` 以外的工具：那一列不存在或已釋放時回工具錯誤，訊息請 session 先呼叫 `register`。
 - 一條連線出現過 `opencode` 身分之後，沒帶身分的呼叫一律回工具錯誤，訊息說明外掛沒有帶上身分。不退回以連線認人，避免掛錯名字。
 - 帶身分的呼叫成功時更新那一列的 `last_activity` 與 `last_seen_at`。
@@ -127,36 +131,33 @@ flowchart TD
 | 不存在，或已釋放 | 建立（或重新啟用） |
 | 啟用中 | 回傳現有的列，不改 `generation` |
 
-- 名字的決定順序：session 有標題（見 2-2）用標題；沒有標題用 `role`；兩者都沒有回工具錯誤，請它帶 `role` 或先替 session 取標題。
+- 名字的決定順序：session 有標題（見 2-2）用標題；沒有標題用 `role`；兩者都沒有就建立沒有名字的列，回傳 `anonymous: true` 與提示，與還沒命名、沒帶 `role` 的 Claude Code 工作階段相同。沒有名字的列收不到信。
 - 名字被另一個啟用中的列佔用時回工具錯誤，與現況相同。
-- 回傳 `{session_id, alias, anonymous: false}`，與現況相同。
+- 回傳 `{session_id, alias, anonymous}`，與現況相同。
 - 給 OpenCode 讀的說明（什麼時候該註冊、怎麼回信）放在 `clients/opencode-plugin/README.md`，由使用者貼進 `AGENTS.md`。對應 Claude Code 的 `SessionStart` hook 與 `clients/codex/README.md` 的那一段。
 
 #### 2-2. 名字鏡像
 
 比照 Claude Code 的名字鏡像（現況規格 1-4），來源換成 OpenCode server。
 
-- daemon 向 `GET <OpenCode 位址>/session` 取得 session 清單，對每個 `opencode` 的列：
-  - 清單裡有這個 session：更新 `last_seen_at`（等同 Claude Code 的「行程還活著」）。標題與名字不同、而且標題不是預設標題時，把名字改成標題；標題已被另一個啟用中的列使用時不改，記一行 log。
-  - 清單裡沒有這個 session（已被刪除）：釋放這一列。
+- daemon 向 OpenCode server 查 session 的標題。標題與名字不同、而且標題不是預設標題時，把名字改成標題；標題已被另一個啟用中的列使用時不改，記一行 log。
+- 鏡像只管名字。它不更新 `last_seen_at`，也不釋放任何列：session 存在不等於開著；查不到也可能只是清單不完整。
 - 什麼時候做：`register`、`list_sessions`、叫醒之前、以及寄信時用名字找不到收件人的那一次（做完再找一次）。兩次之間最少隔 5 秒。OpenCode server 連不上時跳過，名字維持原樣。
 - 預設標題：OpenCode 替新 session 自動取的標題不算名字，等同還沒命名的 Claude Code 工作階段。判斷方式要先實測 OpenCode 的預設標題長什麼樣（見「動手前要驗的」）。
 - 有標題的 session 呼叫 `set_alias` 回工具錯誤，提示改 session 的標題。沒有標題的可以用 `set_alias` 改暫用名，之後取了標題由標題取代。
 
 #### 2-3. 在線
 
-- `opencode` 的列在線的條件：沒有被釋放，而且下列任一項成立。
-  1. `last_seen_at` 距離現在不到 5 分鐘（帶身分的呼叫、名字鏡像、TUI 的 `/poll` 都會更新）。
-  2. TUI 門鈴正掛著 `/poll`。
-- 這是現況規格 1-6 的第 2、3 項；第 1 項（有 MCP 連線綁著）對 `opencode` 不成立。
-- `list_sessions` 會先做一次名字鏡像，所以 OpenCode server 開著、session 還在，就列得出來。
+- 規則就是現況規格 1-6，不替 `opencode` 另訂：沒有被釋放，而且「有人替它掛著 `/poll`」或「`last_seen_at` 距離現在不到 5 分鐘」。第 1 項（有 MCP 連線綁著）對 `opencode` 不會成立。
+- 會更新 `last_seen_at` 的：帶身分的工具呼叫、TUI 的 `/poll`。
+- 結果：session 最後一次呼叫工具 5 分鐘後，`list_sessions` 就列不到它；寄信給它仍然會叫醒，`delivered_notification` 以叫醒成功與否為準。Codex 的 thread 是同一個情況。
+- 待決定：閒置的 OpenCode session 與 Codex thread 在名冊上要不要算在線。現在的總機門牌因為外掛一直掛著 `/poll` 所以永遠在線，改版後不會。這是使用者看得到的變化，另外送決定，不擋這份規格其他部分。
 
 #### 2-4. 釋放
 
 | 路徑 | 結果 |
 |---|---|
 | session 呼叫 `unregister` | 釋放呼叫帶著的那一列，回 `released` |
-| session 被刪除 | 下一次名字鏡像時釋放 |
 | MCP 連線關閉 | 不釋放任何列 |
 | 沒動靜超過 24 小時 | 定時清理釋放（現況規格 8-2） |
 
@@ -172,11 +173,12 @@ flowchart TD
 - 內容是 `inboxDeliveryText()` 的輸出，與寫進 Claude Code inbox socket、送給 Codex 的相同。
 - 送法：`POST <OpenCode 位址>/session/<session 編號>/prompt_async`，本文 `{"parts":[{"type":"text","text":<內容>}]}`。
 - 回 2xx 就標已讀（`commitDelivery()`）。其他情況維持未讀、記一行 log，不釋放列，也不寄通知。逾時 10 秒。
+- 開出來的這一輪照那個 session 自己的 agent 與權限設定跑，Switchboard 不帶任何權限參數。
 - session 正在跑的時候再送：OpenCode 會排在目前這一輪之後處理（#38 實測），daemon 不查忙不忙，也不排隊。
 
 #### 3-3. 這一列由 TUI 門鈴負責時不經 server 叫醒
 
-- 見 4-2。這時只讓 TUI 的等待返回。
+- 見 4-2。有人替這一列掛著 `/poll`（或 15 秒內掛過）時只讓那個等待返回，不對 OpenCode server 開一輪。
 
 #### 3-4. 廣播
 
@@ -193,20 +195,17 @@ flowchart TD
 
 #### 4-2. 誰負責叫醒
 
-- TUI 外掛用帶 `owner_token` 的 `/poll` 等信（現況規格 3-4 的 owner-aware poll）。`owner_token` 是每個 TUI 行程自己產生的。
-- 對 `opencode` 的列，帶 `owner_token` 的 `/poll` 就是取得門鈴：列上沒有擁有者或擁有者的 lease 已過期時接手，與現任相同時續租，現任的 lease 還有效時回 409（另一個畫面已經開著同一個 session）。接手不改 `generation`。
+- TUI 外掛用一般的 `/poll` 等信，不帶 `owner_token`，不經 `/register`。
+- daemon 叫醒前本來就檢查有沒有人替這一列掛著 `/poll`，有就不叫（Claude Code、Codex 都是這條）。TUI 掛著 `/poll`，daemon 就不會對 OpenCode server 開一輪。
+- 兩次 `/poll` 之間的空檔：等待登記表（`waiters`）多記一條與種類無關的規則，「15 秒內掛過 `/poll` 視同還在等」。只在記憶體。
 - `/poll` 的回應多帶 `generation`，TUI 外掛用它呼叫 `/messages/read`。
-- 一列由 TUI 門鈴負責的判斷：列上有 `owner_token`，而且下列任一項成立。
-  1. 這個擁有者正掛著 `/poll`。
-  2. `owner_seen_at` 距離現在不到 15 秒。`/poll` 開始與結束時都更新 `owner_seen_at`，所以兩次等待之間的空檔算在內。
-  3. daemon 啟動後不到 15 秒（重啟後等 TUI 重新連上）。
-- 成立時，daemon 不對 OpenCode server 開一輪，信維持未讀，TUI 下一次 `/poll` 會立刻返回。
 - TUI 切到別的 session 或結束時不用通知 daemon：15 秒後這一列回到由 server 叫醒。
+- 這一版不處理：兩個畫面開著同一個 session（兩邊都會等到信，先讀到的那個開一輪，另一個讀到空的就不動作）；daemon 剛重啟、TUI 還沒重新連上的那幾秒。
 
 #### 4-3. TUI 收到信之後
 
 - 順序照現況：`/poll` 返回 → `/messages/read` → toast、失焦時的桌面通知 → `promptAsync`，內容用 `inboxDeliveryText()` 相同的格式。
-- `/messages/read` 回 409 或 `/poll` 回 409 就停，不搶。
+- `/messages/read` 回 409（`generation` 對不上）就停，等下一次 `/poll` 拿新的 `generation`。
 
 ### 5. 設定
 
@@ -231,11 +230,12 @@ flowchart TD
 3. 改 session 的標題之後，`list_sessions` 列出的名字跟著變，用新名字寄得到。
 4. 直接開 `opencode` 的畫面上的 session：信到時由畫面那支行程開一輪，畫面上看得到；OpenCode server 沒有收到 `prompt_async`。在 TUI 兩次 `/poll` 之間寄信，結果相同。
 5. 沒裝外掛的 OpenCode 呼叫工具：`register` 建出的不是 `opencode` 的列也不會掛到別人的名字上（照現況以連線認人）；裝了外掛之後同一條連線上沒帶身分的呼叫被拒絕。
-6. Claude Code 與 Codex 的既有測試全部通過。
+6. Claude Code 或 Codex 的連線在參數裡帶 `opencode` 身分：被拒絕，不會以那個 OpenCode session 的名字寄信。
+7. Claude Code 與 Codex 的既有測試全部通過。
 
 ## 動手前要驗的
 
 1. 直接開的 `opencode` 行程裡，`tool.execute.before` 會不會觸發（#38 的實測只在 headless 做過）。
 2. OpenCode 替新 session 取的預設標題長什麼樣，怎麼跟使用者取的標題分辨。
-3. `GET /session` 一次回全部 session（實測時是 100 個）：有沒有上限，要不要改成逐一查 `GET /session/{id}`。
-4. TUI 外掛的 `promptAsync` 與現況相同，沿用；`/poll` 回 `generation` 之後 TUI 外掛不再需要 `/register`，確認 owner-aware poll 在列沒有 `owner_token` 時的現況行為。
+3. 查標題用哪個介面：`GET /session` 一次回全部（實測時是 100 個，有沒有上限、是否依目錄回傳未知），或逐一查 `GET /session/{id}`。傾向逐一查。
+4. TUI 外掛的 `promptAsync` 與現況相同，沿用；確認不帶 `owner_token` 的 `/poll` 對 `opencode` 的列現況會不會更新 `last_seen_at`。
