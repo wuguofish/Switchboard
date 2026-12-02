@@ -51,7 +51,7 @@ Everything is bound to `127.0.0.1` with no authentication, which makes it safe f
 
 ## Requirements
 
-- Windows 10/11 (Linux/macOS not yet tested)
+- Windows 10/11, or Linux with systemd (macOS not yet tested)
 - [Bun](https://bun.com) ≥ 1.3
 - Claude Code with MCP support
 - PowerShell 5.1+ (ships with Windows)
@@ -230,7 +230,7 @@ Each tool takes JSON arguments; responses are JSON inside a `content[0].text` te
 
 | Tool | Arguments | Returns |
 |------|-----------|---------|
-| `register` | `role?`, `cc_session_id?` | `{session_id, alias, anonymous}` — with `cc_session_id`, the alias is the Claude Code session name when the session has one; `role` is the placeholder until then |
+| `register` | `role?`, `cc_session_id?`, `client_kind?`, `client_session_id?` | `{session_id, alias, anonymous}` — with `cc_session_id`, the alias is the Claude Code session name when the session has one; `role` is the placeholder until then. `client_kind` and `client_session_id` together claim a row that was registered over HTTP |
 | `set_alias` | `alias` | `{old_alias, new_alias}` — refused on a named Claude Code session (rename the session instead) |
 | `send` | `to`, `message` | `{message_id, delivered_notification}` |
 | `broadcast` | `message`, `scope?` | `{broadcast_id, recipient_count, notified_count}` |
@@ -238,7 +238,7 @@ Each tool takes JSON arguments; responses are JSON inside a `content[0].text` te
 | `list_sessions` | `peer?`, `include_offline?` | `[{session_id, alias, client_kind, online, created_at, last_activity, status, status_updated_at}, ...]` — online sessions, each with the status it set (`null` when none). `include_offline: true` adds offline aliases that kept a status, with `online: false` and `null` session fields. With `peer`, `{peer, sessions: [{alias, client_kind, online, last_activity, status, status_updated_at}, ...]}` from that machine, aliases already prefixed (`include_offline` is ignored) |
 | `set_status` | `text` | `{alias, status, updated_at}` — one status line for this session's alias, at most 200 characters; an empty string clears it and returns `null`s. Nobody is notified; others read it through `list_sessions`. Needs a registered session with an alias |
 | `recall` | `message_id` | `{recalled_count}` |
-| `unregister` | — | `{status, released_alias}` — `status` is `released`, `stale_ignored` (a newer generation re-registered this identity; nothing was released), or `already_offline` |
+| `unregister` | — | `{status, released_alias}` — `status` is `released`, `stale_ignored` (a newer generation re-registered this identity; nothing was released), `unbound` (this connection had claimed the row; it is detached and the row stays), or `already_offline` |
 
 `to` accepts either an alias or a session UUID, or `<peer>:<alias>` (for example `home:docs-writer`) to reach a session on another machine: when no local session has that name, the daemon hands the message to the local line-gateway, which signs it and carries it over the tunnel to the peer machine's gateway and Switchboard (see line-gateway's *Cross-machine peers*). The remote side sees the sender as `<self>:<alias>`. `list_sessions(peer)` asks that machine who is online and returns aliases already prefixed. Nothing is queued when the peer is unreachable; the send tool returns the error. `delivered_notification` is true when the message was pushed over a live MCP connection *or* the recipient is online per the lease/polling predicate below. It's an honest *"the recipient will notice this without user intervention"* signal, not just *"the bytes hit the socket."*
 
@@ -404,6 +404,8 @@ consume the inbox without touching SQLite or retriggering on already-read mail.
   `transport.onclose` can therefore hold its alias for up to ~26 hours; the
   same identity can always reclaim its row immediately via idempotent
   re-register.
+- A released session row is deleted once it has been idle for 30 days and
+  no message still refers to it.
 - The Stop-hook shim self-terminates when its Claude Code parent dies, so no orphan poller outlives its session. Transient daemon errors (restart, TCP blip, 5xx) back off and retry rather than exiting, so a brief outage does not leave the session unreachable until the next Claude Code turn. The legacy `bun poller.ts` fallback does the same parent-pid check via `process.kill(ppid, 0)`.
 
 ## Security
@@ -433,6 +435,13 @@ connections.ts           # in-memory ConnectionRegistry for push callbacks
 waiters.ts               # UnreadWaiterRegistry — kind-qualified, shared by /poll and /monitor
 retention.ts             # periodic expired-message + stale-session cleanup
 aliases.ts               # alias collision handling + target resolution
+inbox-socket.ts          # finds a Claude Code session's inbox socket and writes to it
+inbox-delivery.ts        # the message payload a wake carries
+session-names.ts         # reads Claude Code's sessions directory (session name, pid)
+peer-pid.ts              # which local process is behind a loopback connection
+peer-relay.ts            # hands <peer>:<alias> mail to the local line-gateway
+time.ts                  # UTC storage / Asia-Taipei response conversion
+types.ts                 # shared types
 poller.ts                # legacy bun-based Stop-hook poller (fallback)
 poller-shim.ps1          # PowerShell Stop-hook shim (default)
 hook-session-start.ts    # SessionStart hook that injects cc_session_id
@@ -440,6 +449,9 @@ install-task.ps1         # registers the Windows scheduled task (legacy)
 start-daemon.ps1         # launches the daemon detached in the background
 switchboard-service.example.xml  # WinSW template for the Windows service
 switchboard.service.example      # systemd user-service template for Linux
+clients/                 # bundled clients: cc-channel, opencode-plugin
+skills/                  # switchboard-collaboration skill for Claude Code
+docs/                    # spec of current behaviour (zh-TW), feature specs, plans
 tests/                   # bun:test suites
 ```
 

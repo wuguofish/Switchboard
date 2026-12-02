@@ -1,0 +1,577 @@
+# Switchboard 規格文件（現況盤點）
+
+Switchboard 是一支只聽本機（`127.0.0.1`）的常駐程式，讓同一台電腦上的 AI 工作階段用名字互相找到、互傳訊息，並在信到的時候把收件人叫醒。
+這份文件記錄的是**現在實際的行為**，以程式碼為準，對照的版本是 `main` 的 `a7d0665`。改了行為就一起改這份文件。
+
+> 相關文件：`README.zh-TW.md`（安裝與使用）、`CLAUDE.md`（開發注意事項）、`docs/plans/`（各次改動的計畫）
+> 程式入口：`main.ts` → `server.ts` 的 `startServer()`
+
+## 功能概述
+
+Switchboard 提供三樣東西：
+
+- **門牌**：一個工作階段用名字（alias）註冊之後，別人可以用這個名字寄信給它。
+- **信箱**：點對點訊息與廣播存在 SQLite，程式重啟不會遺失；訊息有沒有被處理，以是否已讀為準。
+- **門鈴**：信寫進信箱之後，Switchboard 會通知收件人。收件人是 Claude Code 時由 Switchboard 主動叫醒；其他產品要自己掛著連線等通知。
+
+同伴分成三種（`client_kind`）：`claude_code`、`codex`、`external`。對外有兩組介面：MCP 工具（`/mcp`）給有 MCP 連線的工作階段用，HTTP 端點給沒有 MCP 連線的程式用。
+
+Claude Code 2.1.224 起，同一台機器上 Claude Code 之間可以用原生的 `SendMessage` 互傳，所以 Switchboard 的用途集中在原生管道到不了的地方：其他產品、廣播、另一台機器上的工作階段。
+
+本文件不含下列項目，只在流程中標出它們的接點：
+
+- Claude Code 的 SessionStart／Stop hook 與 `poller-shim.ps1` 的內部做法
+- `clients/cc-channel/`、`clients/opencode-plugin/` 兩個用戶端的內部做法
+- 另一個 repo 的 `codex-bridge`（Codex 的派工與喚醒）
+- line-gateway 的跨機簽章與通道
+- 安裝成系統服務的步驟
+
+## 相關資料結構及欄位
+
+資料存在單一 SQLite 檔（WAL 模式），定義在 `schema.sql`。另有兩份只存在記憶體裡的登記表，程式重啟就清空。
+
+| 資料結構 | 用途 | 主要欄位 |
+|---|---|---|
+| `sessions` 表 | 每個同伴一列（查詢／寫入對象） | `id`(主鍵)、`alias`(名字)、`client_kind`(種類)、`client_session_id`(同伴在自己那一側的編號)、`cwd`(工作目錄)、`created_at`、`last_activity`(最近動作)、`last_seen_at`(最近報到)、`generation`(世代)、`owner_token`(擁有者)、`owner_seen_at`(擁有者最近報到)、`released_at`(釋放時間) |
+| `messages` 表 | 每封信一列 | `id`、`sender_id`(寄件人的列)、`recipient_id`(收件人的列)、`broadcast_id`(廣播編號)、`reply_to`、`content`(內容)、`created_at`、`read_at`(已讀時間) |
+| `session_status` 表 | 每個名字一句狀態 | `alias`(主鍵)、`status`、`updated_at`、`last_seen_at`(這個名字最後一次有人用的時間) |
+| `ConnectionRegistry`（記憶體） | 哪些列目前有 MCP 連線 | `sessions.id` → 推送通知的函式 |
+| `UnreadWaiterRegistry`（記憶體） | 哪些列目前有人掛著 `/poll` 或 `/monitor` 在等 | `sessions.id`、`client_kind`、`client_session_id`、選用的 `owner_token` 與 `generation` |
+| Claude Code 的 `sessions/<pid>.json`（唯讀） | Claude Code 自己記的工作階段資料 | `sessionId`、`pid`、名字、`messagingSocketPath`(inbox socket)、`peerProtocol` |
+
+- 寫入鍵值：**identity，即 `(client_kind, client_session_id)`**。同一組 identity 重複註冊會回到同一列。
+- 啟用中的列（`released_at` 為 NULL）有兩個唯一限制：同一個 `alias` 只能有一列；同一組 identity 只能有一列。
+- 時間一律存 UTC 的 ISO 8601 字串；對外回傳時轉成台北時間（`+08:00`）。
+- `messages.broadcast_id`：廣播是每個收件人各存一列，這些列共用同一個值；點對點為 NULL。
+- 須注意：**釋放**一列是把 `released_at` 寫入時間、`alias` 與 `owner_token` 清成 NULL，列本身還在。
+- 須注意：`last_activity` 與 `last_seen_at` 是兩回事。只有 `last_seen_at` 用來判斷在線（見 1-6）；`last_activity` 只用在定時清理。
+- 須注意：`client_session_id` 可為 NULL。沒有它的列不能重複註冊回同一列，也不能用 `/poll` 等信。
+- 須注意：`messages.reply_to` 欄位存在、讀信時會回傳，但目前沒有任何介面會寫入它。
+- 須注意：狀態跟著名字走，不跟著列走。設定它的工作階段下線後，接手同一個名字的人讀得到。
+
+## 流程圖
+
+```mermaid
+---
+title: Switchboard：主流程圖（一封信從寄出到被處理）
+---
+flowchart
+  start(收到寄信請求) --> entry{從哪個入口進來？}
+  entry -- "MCP 的 send" --> bound{這條連線已綁定某一列？}
+  entry -- "HTTP 的 external/send" --> from_name[[決定外部寄件人]]
+  bound -- N --> err_unbound(回錯誤，要求先註冊)
+  bound -- Y --> resolve[[解析收件人]]
+  from_name --> resolve
+  resolve --> found{找得到收件人？}
+  found -- N --> is_peer{"MCP 入口，而且收件人寫成 peer:alias？"}
+  is_peer -- N --> err_target(回錯誤，找不到收件人)
+  is_peer -- Y --> relay[[跨機轉送]]
+  found -- Y --> insert[寫入 messages，read_at 為空]
+  insert --> wake[[通知收件人]]
+  wake --> reply(回傳 message_id 與 delivered_notification)
+```
+
+### 子流程：決定外部寄件人
+```mermaid
+---
+title: Switchboard：子流程：決定外部寄件人
+---
+flowchart
+  from_name(決定外部寄件人) --> has_from{請求有帶 from？}
+  has_from -- N --> use_default[把 from 當成 codex]
+  has_from -- Y --> lookup{有啟用中的列叫這個名字？}
+  use_default --> lookup
+  lookup -- Y --> reuse[用那一列當寄件人，不論它是哪一種]
+  lookup -- N --> create[新增一列，種類為 external，沒有 identity]
+  reuse --> done(寄件人確定)
+  create --> done
+```
+
+### 子流程：解析收件人
+```mermaid
+---
+title: Switchboard：子流程：解析收件人
+---
+flowchart
+  resolve(解析收件人) --> by_alias{有啟用中的列叫這個名字？}
+  by_alias -- Y --> is_remote_row{"那一列是 external，而且名字是 peer:alias 形式？"}
+  by_alias -- N --> by_id{有任何一列的 id 等於它？}
+  by_id -- Y --> ok(找到收件人)
+  by_id -- N --> miss(找不到)
+  is_remote_row -- N --> ok
+  is_remote_row -- "Y，僅 MCP 入口" --> miss
+```
+
+### 子流程：通知收件人
+```mermaid
+---
+title: Switchboard：子流程：通知收件人
+---
+flowchart
+  wake(通知收件人) --> push[收件人有 MCP 連線時，推一則不含內容的新訊息通知]
+  push --> release[收件人有人掛著 poll 或 monitor 時，讓那個等待立刻返回]
+  release --> is_cc{收件人是 claude_code，有 identity 與名字？}
+  is_cc -- N --> judge[依在線判斷決定 delivered_notification]
+  is_cc -- Y --> watched{目前有人為它掛著等？}
+  watched -- Y --> judge
+  watched -- N --> socket[[寫入 inbox socket]]
+  socket --> judge
+  judge --> done(通知結束)
+```
+
+### 子流程：寫入 inbox socket
+```mermaid
+---
+title: Switchboard：子流程：寫入 inbox socket
+---
+flowchart
+  socket(寫入 inbox socket) --> find{在 Claude Code 的 sessions 目錄找得到這個工作階段的 socket？}
+  find -- N --> skip(不投遞，記下原因)
+  find -- Y --> proto{peerProtocol 等於 1？}
+  proto -- N --> skip
+  proto -- Y --> accept{啟動時讀到的 crossSessionInbound 是 accept？}
+  accept -- Y --> with_body[寫入所有未讀信的內容]
+  accept -- N --> count_only[只寫入未讀數量]
+  with_body --> sent{3 秒內寫入成功？}
+  count_only --> sent2{3 秒內寫入成功？}
+  sent -- Y --> mark[把這些信標成已讀]
+  sent -- N --> skip
+  sent2 -- Y --> done(已叫醒，信維持未讀)
+  sent2 -- N --> skip
+  mark --> done2(已叫醒，信已交付)
+```
+
+### 子流程：跨機轉送
+```mermaid
+---
+title: Switchboard：子流程：跨機轉送
+---
+flowchart
+  relay(跨機轉送) --> has_alias{寄件人有名字？}
+  has_alias -- N --> err_anon(回錯誤，匿名不能跨機寄信)
+  has_alias -- Y --> post[把信交給本機 line-gateway 的 peer/send，最長等 20 秒]
+  post --> ok{gateway 回報成功？}
+  ok -- N --> err_relay(回錯誤，不排隊也不重試)
+  ok -- Y --> done(回傳 message_id、delivered_notification、via_peer)
+```
+
+### 子流程：HTTP 註冊
+```mermaid
+---
+title: Switchboard：子流程：HTTP 註冊（POST register）
+---
+flowchart
+  reg(收到註冊請求) --> valid{四個必填欄位都合格？}
+  valid -- N --> 回應A(回 400（格式參考回應A）)
+  valid -- Y --> exists{這組 identity 已經有一列？}
+  exists -- N --> alias_free{名字沒有被別的啟用中的列佔用？}
+  alias_free -- N --> 回應B(回 409（格式參考回應B）)
+  alias_free -- Y --> create[新增一列，generation 為 1]
+  exists -- Y --> check{依 1-2 檢查名字與擁有權}
+  check -- 名字被別的列佔用 --> 回應B
+  check -- 現任擁有者的 lease 還有效 --> 回應C(回 409（格式參考回應C）)
+  check -- 通過 --> update[更新名字與工作目錄，清掉釋放時間，依規則調整 generation]
+  create --> done(回傳 session_id、alias、generation)
+  update --> done
+```
+
+### 子流程：等信
+```mermaid
+---
+title: Switchboard：子流程：等信（GET poll）
+---
+flowchart
+  poll(收到等信請求) --> row{找得到啟用中而且有名字的列？}
+  row -- N --> no_session(回 no-session)
+  row -- Y --> own{有帶 owner_token 與 generation？}
+  own -- Y --> match{兩者都與現值相符？}
+  own -- N --> renew
+  match -- N --> 回應D(回 409（格式參考回應D）)
+  match -- Y --> renew[更新 last_seen_at 與 last_activity]
+  renew --> unread{已經有未讀信？}
+  unread -- Y --> has_mail(回 unread 與數量)
+  unread -- N --> wait[等到有新信、逾時或用戶端斷線]
+  wait --> recheck{列還在，擁有權也沒變？}
+  recheck -- N --> no_session
+  recheck -- Y --> unread2{現在有未讀信？}
+  unread2 -- Y --> has_mail
+  unread2 -- N --> timeout(回 timeout)
+```
+
+### 子流程：Claude Code 名字鏡像
+```mermaid
+---
+title: Switchboard：子流程：Claude Code 名字鏡像（每個請求與每次工具呼叫各跑一次）
+---
+flowchart
+  mirror(讀取 Claude Code 的 sessions 目錄) --> each[逐一檢查種類為 claude_code 而且有 identity 的列]
+  each --> rec{目錄裡有這個工作階段的紀錄？}
+  rec -- N --> next(跳過這一列)
+  rec -- Y --> alive{行程還活著？}
+  alive -- N --> released{這一列已釋放？}
+  released -- Y --> next
+  released -- N --> name
+  alive -- Y --> lease[列上沒有 owner_token 時，更新 last_seen_at]
+  lease --> name{工作階段有名字，而且跟列上的不同？}
+  name -- N --> next
+  name -- Y --> taken{這個名字被別的啟用中的列佔用？}
+  taken -- Y --> log(維持原狀，記一行 log)
+  taken -- N --> rename[把列的名字改成工作階段的名字，同時清掉釋放時間]
+```
+
+## 回應與錯誤彙整
+
+HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回傳，內容是一句英文訊息。
+
+| 代號 | 觸發時機 | 狀態碼／內容 |
+|---|---|---|
+| A | 請求內容不合格：不是 JSON、不是物件、必填欄位缺漏或空白、`client_kind` 不在三種之內、`generation` 不是正整數 | 400／`{error}`，訊息會寫出欄位名稱 |
+| B | 註冊時名字已被別的啟用中的列佔用 | 409／`{error: "alias already taken: <名字>"}` |
+| C | 註冊時現任擁有者的 lease 還有效 | 409／`{code: "owner_conflict", error, current_generation}` |
+| D | `generation` 與現值不符 | 409／有帶 `owner_token` 時為 `{code: "stale_generation", error, current_generation}`，沒帶時只有 `{error}` |
+| E | `owner_token` 與現值不符 | 409／`{code: "owner_mismatch", error, current_generation}` |
+| F | 找不到這組 identity 的啟用中的列 | 404／`{error: "session not found"}` |
+| G | `/poll` 找不到列，或列沒有名字 | 200／`{status: "no-session"}` |
+| H | `/monitor` 找不到列，或列沒有名字 | 404／`{status: "no-session"}` |
+| I | `/external/send` 缺 `to`、缺 `message`、或找不到收件人 | 400／`{error}` |
+| J | 用了端點不支援的 HTTP 方法 | 405／純文字 |
+| K | 沒有這個路徑 | 404／純文字 `Not Found` |
+
+- 須注意：用戶端收到 **D、E、F** 應該當成「我已經不是這個身分」而停止工作，不要當成端點壞了而改走別的路。
+- 須注意：`/poll` 與 `/monitor` 缺少必要參數、或參數值不合格時回的是**純文字**的 400，不是回應A 的 JSON；只有 `/poll` 的 `owner_token` 與 `generation` 沒有成對或格式不對時才是 JSON。
+- 須注意：**F 與 K 都是 404**。F 的內容是 JSON，K 是純文字；連到還沒有某個端點的舊版 Switchboard 時拿到的是 K。
+
+---
+
+## 功能描述
+
+### 1. 註冊與身分
+
+#### 1-1. 一列是怎麼來的
+
+| 來源 | `client_kind` | 有 identity | 說明 |
+|---|---|---|---|
+| MCP `register`，帶 `cc_session_id`，或由連線反查到是哪個 Claude Code 行程 | `claude_code` | 有 | 同一個工作階段重複註冊回到同一列 |
+| MCP `register`，沒有任何身分資訊 | `claude_code` | 沒有 | 每次都是新的一列；有帶 `role` 而名字已被佔用時拒絕 |
+| HTTP `POST /register` | 呼叫的人指定 | 有 | 給沒有 MCP 連線的同伴 |
+| `POST /external/send` 的 `from` 是沒見過的名字 | `external` | 沒有 | 只是一個寄件人名字，沒有人會讀它的信箱 |
+| 另一台機器寄來的信（由 line-gateway 呼叫 `/external/send`） | `external` | 沒有 | 名字是 `<peer>:<alias>` |
+
+#### 1-2. 重複註冊的規則
+
+同一組 identity 再次註冊時，依請求有沒有帶 `owner_token` 處理：
+
+| 請求 | 現有的列 | 處理方式 | `generation` |
+|---|---|---|---|
+| 沒帶 `owner_token` | 任何狀態 | 後註冊的取得這一列，清掉原本的 `owner_token` | 加 1 |
+| 沒帶 `owner_token`，但帶 `respect_owner: true` | 現任擁有者的 lease 還有效 | 拒絕（**回應C**） | 不變 |
+| 帶 `owner_token`，與現任相同 | 啟用中 | 視為續租 | 不變 |
+| 帶 `owner_token`，與現任相同 | 已釋放 | 重新啟用 | 加 1 |
+| 帶 `owner_token`，與現任不同 | 現任的 lease 還有效 | 拒絕（**回應C**） | 不變 |
+| 帶 `owner_token`，與現任不同 | 沒有擁有者，或現任的 lease 已過期 | 接手 | 加 1 |
+
+- 擁有者的 lease 以 `owner_seen_at` 計算，有效時間 5 分鐘。帶 `owner_token` 的 `/register` 與 `/poll` 會更新它。
+- 請求沒帶 `alias` 的情況只出現在 MCP 入口，這時沿用列上原本的名字。
+- 請求沒帶 `cwd` 時不改動原本的值。
+- 已釋放的列重新註冊後沿用同一個 `id`，所以先前寄給它的未讀信還在。
+
+#### 1-3. MCP 連線與列的綁定
+
+一條 MCP 連線最多綁一列。`send`、`broadcast`、`read_messages`、`set_alias`、`set_status`、`recall` 都要先綁定。綁定有三種方式：
+
+| 方式 | 觸發 | 連線關閉或 `unregister` 時 |
+|---|---|---|
+| 註冊自己的列 | `register`，不帶 `client_kind` | 釋放這一列（`generation` 要相符） |
+| 認領已經用 HTTP 註冊好的列 | `register` 帶 `client_kind` 與 `client_session_id` | 不釋放，只解除綁定（`unregister` 回 `unbound`） |
+| 自動綁定 | 沒呼叫 `register` 就呼叫其他工具 | 釋放這一列（`generation` 要相符） |
+
+- 認領時那一列必須已存在而且啟用中；有帶 `role` 時必須等於那一列現有的名字。`cc_session_id` 不能跟 `client_kind`／`client_session_id` 一起給。
+- 自動綁定的條件：反查得到連線對面是某個 Claude Code 行程，而且那個工作階段以前註冊過（已釋放也算）。從沒註冊過的工作階段不會被綁，所以要不要用 Switchboard 仍由工作階段自己決定。
+- 反查的做法：取連線在用戶端那一側的埠號，Linux 查 `/proc`，Windows 查 `netstat -ano`，得到行程編號後跟 Claude Code `sessions/` 裡記錄的行程比對。只有比對得到的才算數。
+
+#### 1-4. Claude Code 的名字
+
+- Claude Code 工作階段在 Switchboard 上的名字，就是使用者用 `/rename` 取的工作階段名字。Switchboard 在每個 HTTP 請求與每次工具呼叫時讀一次 Claude Code 的 `sessions/` 目錄來同步（見「子流程：Claude Code 名字鏡像」）。
+- 還沒被命名的工作階段，Claude Code 給它的名字是 id 的前 8 碼。這不算名字，不會被同步。
+- 有名字的工作階段呼叫 `set_alias` 會被拒絕，並提示改用 `/rename`。沒名字的工作階段可以用 `register(role)` 或 `set_alias` 取暫用名，之後使用者命名時由真名取代。
+- 同一次掃描還做兩件事：行程還活著而且列上沒有 `owner_token` 時，更新 `last_seen_at`；行程還活著、列已被釋放、而且工作階段**有名字**時，把列救回來。所以 Switchboard 重啟之後，已命名的 Claude Code 工作階段不需要重新註冊；還沒命名的要等下一次呼叫工具時由自動綁定（見 1-3）取回。
+
+#### 1-5. 釋放
+
+| 路徑 | 條件 |
+|---|---|
+| HTTP `POST /unregister` | `generation` 要相符；有帶 `owner_token` 時 token 也要相符 |
+| MCP `unregister` | 連線擁有這一列的生命週期（見 1-3），而且 `generation` 相符 |
+| MCP 連線關閉 | 同上 |
+| 定時清理 | 見 8-2 |
+
+- `/unregister` 回傳 `{status: "released"}`；列本來就已釋放時回 `{status: "already_released"}`。
+- MCP `unregister` 回傳 `{status, released_alias}`，`status` 的值：
+
+| `status` | 意思 |
+|---|---|
+| `released` | 已釋放，`released_alias` 是原本的名字 |
+| `stale_ignored` | 這一列已被更新的世代重新註冊，沒有釋放任何東西 |
+| `unbound` | 這條連線是認領來的，只解除綁定 |
+| `already_offline` | 這條連線本來就沒綁任何列 |
+
+- MCP `unregister` 之後連線還在，可以再呼叫 `register`。
+
+#### 1-6. 在線的判斷
+
+一列算在線，要先滿足「沒有被釋放」，再滿足下列任一項：
+
+1. 目前有 MCP 連線綁著它。
+2. 目前有人為它掛著 `/poll` 或 `/monitor`。
+3. `last_seen_at` 距離現在不到 5 分鐘。
+
+- 第 2、3 項需要這一列有 `client_session_id`。
+- 列上有 `owner_token` 時，第 2 項只認帶著相同 `owner_token` 與 `generation` 的等待。
+- 5 分鐘的由來：`/poll` 單次最長等 250 秒，再留約 50 秒給用戶端重連。
+- 會更新 `last_seen_at` 的動作：`/poll`（見 3-4 的例外）、Claude Code 名字鏡像。MCP 工具呼叫與 `/register` 只更新 `last_activity`。
+- 新建立的列 `last_seen_at` 是空的。用 HTTP 註冊的同伴要等第一次 `/poll` 才算在線。
+
+### 2. 寄信
+
+#### 2-1. 入口
+
+| 入口 | 寄件人 | 收件人 |
+|---|---|---|
+| MCP `send(to, message)` | 這條連線綁的那一列 | 名字或列的 `id`；也可寫成 `<peer>:<alias>` 寄到另一台機器 |
+| MCP `broadcast(message, scope?)` | 同上 | 依 `scope` 篩選（見 2-4） |
+| HTTP `POST /external/send`，內容 `{to, message, from?}` | `from` 這個名字對應的列（見 2-2） | 名字或列的 `id`；不支援跨機 |
+
+#### 2-2. 外部寄件人
+
+`/external/send` 用 `from` 的名字找寄件人：
+
+- 有啟用中的列叫這個名字：用那一列當寄件人，並更新它的 `last_activity`。**不檢查那一列是哪一種、是誰註冊的。**
+- 沒有：新增一列，種類為 `external`，沒有 identity。
+- 請求沒帶 `from`，或是空白：當成 `codex`。
+
+#### 2-3. 收件人解析
+
+1. 先找啟用中、名字完全相同的列。
+2. 找不到再找 `id` 相同的列。**這一步已釋放的列也找得到**，信會寫進沒有人讀的信箱。
+3. 都找不到就是找不到收件人。
+
+MCP `send` 另有一條規則：名字找到的那一列如果種類是 `external`、而且名字符合 `<peer>:<alias>` 的形式，視為找不到，改走跨機轉送（見第 6 節）。這種列是對方寄信進來時留下的寄件人紀錄，沒有人讀它的信箱，回信應該送回對方的機器。
+
+#### 2-4. 廣播的收件範圍
+
+先排除寄件人自己與已釋放的列，再依 `scope`（預設 `all`）：
+
+| `scope` | 收件人 |
+|---|---|
+| `all` | 其餘全部 |
+| `same_kind` | `client_kind` 與寄件人相同 |
+| `same_cwd` | `cwd` 與寄件人相同；任一方的 `cwd` 為 NULL 就不算 |
+
+- 種類為 `codex` 的收件人只有在線（見 1-6）才列入；離線的不存副本。其他種類離線也會存，等上線再讀。
+- 每個收件人各寫一列，共用同一個 `broadcast_id`。
+- 沒有 HTTP 版本的廣播。
+
+#### 2-5. 回傳
+
+| 入口 | 回傳 |
+|---|---|
+| `send`、`/external/send` | `{message_id, delivered_notification}` |
+| `send` 走跨機 | `{message_id, delivered_notification, via_peer}`，`message_id` 是 gateway 給的信封編號 |
+| `broadcast` | `{broadcast_id, recipient_count, notified_count}` |
+
+- `delivered_notification` 的意思是「收件人不用人來提醒也會注意到」，下列任一項成立就是 `true`：用 inbox socket 叫醒成功、透過 MCP 連線推了通知、收件人依 1-6 判定在線。
+- 它不代表對方已經讀了。讀了沒只看 `messages.read_at`。
+- `recipient_count` 是廣播實際寫了幾列；`notified_count` 是其中幾個收件人的 `delivered_notification` 為真。
+
+#### 2-6. 失敗處理
+
+- MCP 連線沒有綁定任何列：工具回錯誤，要求先 `register`。
+- 找不到收件人：MCP 回工具錯誤；`/external/send` 回 **回應I**。兩者都不寫入任何訊息。
+- 通知收件人的任何一步失敗都不影響寄信結果，信已經在信箱裡，只是 `delivered_notification` 可能是 `false`。
+
+### 3. 通知與投遞
+
+#### 3-1. 通知的順序
+
+信寫進資料庫之後依序做三件事（見「子流程：通知收件人」）：
+
+1. 收件人有 MCP 連線：推一則 `notifications/switchboard/new_message`，內容只有寄件人的名字、寄件人的列、是否為廣播，不含信的內容。推送失敗時把這條連線從登記表移除。
+2. 收件人有人掛著 `/poll` 或 `/monitor`：讓那個等待立刻返回。
+3. 收件人是 `claude_code`、有 identity 與名字、而且目前沒有人為它掛著等：寫它的 inbox socket。
+
+第 3 步只對 `claude_code` 做。其他種類的同伴 Switchboard 不會主動去敲。
+
+#### 3-2. 各種同伴實際怎麼收到信
+
+| 同伴 | 怎麼知道有信 | 信的內容怎麼拿 |
+|---|---|---|
+| Claude Code（預設） | Switchboard 寫 inbox socket，工作階段直接開新的一輪 | 寫入時就帶著內容，同時標已讀（條件見 3-3） |
+| Claude Code（channel） | `clients/cc-channel` 掛 `/monitor`，轉成 `<channel>` 事件 | `/monitor` 的 `inbox` 行帶著內容，送出時標已讀 |
+| Claude Code（Monitor 工具） | 工作階段自己用 `curl -N` 掛 `/monitor` | 同上 |
+| Claude Code（Stop hook） | `poller-shim.ps1` 掛 `/poll`，有信就結束並喚醒 | 只知道數量，要再呼叫 `read_messages` |
+| OpenCode | `clients/opencode-plugin` 掛 `/poll` | 外掛呼叫 `/messages/read` |
+| Codex | 另一個 repo 的 `codex-bridge/waker.py` 掛 `/poll` | waker 呼叫 `/messages/read`，再對 Codex app-server 開一輪 |
+| 外部寄件人 | 不會知道 | 沒有人讀 |
+
+#### 3-3. inbox socket
+
+- socket 的位置從 Claude Code 的 `sessions/<pid>.json` 取得（`messagingSocketPath`）。
+- 只投遞給 `peerProtocol` 為 1 的工作階段；其他版本不投遞，並在 log 記下版本。
+- 寫入最長等 3 秒。
+- Switchboard 啟動時讀一次 Claude Code `settings.json` 的 `crossSessionInbound`：
+
+| 設定值 | 寫進 socket 的內容 | 信的狀態 |
+|---|---|---|
+| `accept` | 所有未讀信的內容 | 寫入成功後標成已讀 |
+| 其他值或沒設 | 只有未讀數量與一句提示 | 維持未讀 |
+
+- 第二種情況下 Claude Code 會把這次喚醒扣住等使用者核准，逾時就丟棄，所以信不能跟著標成已讀。啟動時會在 log 印出警告。
+- 帶內容時，每封信一段，格式如下；時間是台北時間並附星期：
+
+```
+<switchboard from="寄件人的名字" kind="寄件人的種類" at="2026-07-04(六)T14:02:11+08:00">
+信的內容
+</switchboard>
+```
+
+- 廣播的信多一個屬性 `broadcast="true"`。寄件人沒有名字時 `from` 為 `unknown`。
+
+#### 3-4. `GET /poll`
+
+- 參數：`client_kind`、`client_session_id`、`timeout_s`（1 到 250，預設 240），可加成對的 `owner_token` 與 `generation`。
+- 舊寫法 `cc_session_id=<id>` 等同 `client_kind=claude_code`；兩種寫法不能混用。
+- 回傳三種之一：
+
+| 回傳 | 意思 |
+|---|---|
+| `{status: "unread", count, alias, message}` | 有未讀信。`message` 是一句提示文字 |
+| `{status: "timeout"}` | 等到逾時都沒有信，用戶端應該再呼叫一次 |
+| `{status: "no-session"}` | 找不到列或列沒有名字，用戶端應該停止 |
+
+- 每次呼叫都更新 `last_activity`。`last_seen_at` 只在兩種情況更新：請求有帶 `owner_token`，或列上本來就沒有 `owner_token`。沒帶 token 的請求去等一個有擁有者的列時不會續 lease，避免替補的程式讓擁有者看起來還在線。
+- 等待結束後會重新檢查列還在不在、擁有權有沒有變，再決定回什麼。
+
+#### 3-5. `GET /monitor`
+
+- 參數：`cc_session_id`，可加 `heartbeat_secs`（240 到 86400，預設 14400）。只認種類為 `claude_code` 的列。
+- 回應是不會結束的純文字串流，每行一個事件：
+
+| 行 | 時機 |
+|---|---|
+| `hello <名字>` | 連上時信箱是空的 |
+| `inbox <JSON>` | 連上時已有未讀信，或之後每次有新信。送出時把這些信標成已讀 |
+| `heartbeat <時間>` | 每隔 `heartbeat_secs` 沒有信時送一行，時間格式同 3-3 |
+
+- `inbox` 的 JSON：`{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast}]}`。
+- 每 240 秒另外送一個不換行的空白字元，只為了不讓連線被閒置逾時切斷，不構成一行。
+- 掛著 `/monitor` 的列在 1-6 的判斷中算「有人掛著等」。
+
+### 4. 讀信
+
+#### 4-1. 入口
+
+| 入口 | 身分怎麼確認 |
+|---|---|
+| MCP `read_messages` | 這條連線綁的那一列 |
+| HTTP `POST /messages/read`，內容 `{client_kind, client_session_id, generation, owner_token?}` | identity 要對得到啟用中的列，`generation` 要相符；有帶 `owner_token` 時 token 也要相符 |
+
+#### 4-2. 行為
+
+- 回傳目前所有未讀信，同時全部標成已讀。再呼叫一次只會拿到之後新到的信。
+- 已經由 inbox socket 或 `/monitor` 交付的信在交付時就標成已讀，不會再出現在這裡。
+- 每封信的欄位：`id`、`sender_id`、`sender_alias`、`reply_to`、`content`、`created_at`（台北時間）、`is_broadcast`。
+- `sender_alias` 是讀信當下寄件人列上的名字。寄件人改過名時是新名字，已釋放時是 NULL。
+
+#### 4-3. 失敗處理
+
+- `/messages/read`：找不到列回 **回應F**；`generation` 不符回 **回應D**；token 不符回 **回應E**。用戶端收到這三種都應該停止，不要重試。
+
+### 5. 收回
+
+- 入口只有 MCP `recall(message_id)`，沒有 HTTP 版本。
+- 只有寄件人能收回；不是寄件人時回工具錯誤。
+- 收回是直接刪除，不論對方讀了沒。
+- 廣播的任何一份副本被收回時，同一個 `broadcast_id` 的所有副本一起刪除。
+- 回傳 `{recalled_count}`。找不到這封信時回 0，不算錯誤。
+
+### 6. 跨機
+
+- 觸發：MCP `send` 的 `to` 寫成 `<peer>:<alias>`，而且依 2-3 在本機找不到收件人。本機找得到同名的列時一律寄給本機，不會轉送。
+- `peer` 的格式：小寫英數字開頭，之後可含小寫英數字、`_`、`-`，最長 32 個字元。冒號後面是對方機器上的名字，不能是空白。
+- 做法：對本機 line-gateway 送 `POST <SWITCHBOARD_PEER_RELAY_URL>/peer/send`，內容 `{to_peer, to_alias, from_alias, content}`，最長等 20 秒。
+- 寄件人必須有名字。
+- gateway 連不上或回報失敗時，`send` 直接回錯誤，不排隊也不重試。
+- `list_sessions(peer)` 經由同一個 gateway 詢問對方機器誰在線，回傳 `{peer, sessions: [...]}`，其中的名字已加上 `<peer>:` 前綴。
+- 反方向：另一台機器寄來的信由本機 line-gateway 呼叫 `/external/send` 送進來，`from` 是 `<peer>:<alias>`。
+- Switchboard 自己不對外連線、不保存任何金鑰。
+
+### 7. 狀態板
+
+#### 7-1. 設定狀態
+
+- 入口只有 MCP `set_status(text)`。連線要已綁定，而且那一列要有名字。
+- `text` 去除前後空白後：
+  - 空字串 → 清除這個名字的狀態，回傳 `{alias, status: null, updated_at: null}`。
+  - 超過 200 個字元 → 回工具錯誤。以字元計算，一個中文字或一個表情符號算一個。
+  - 其餘 → 寫入，回傳 `{alias, status, updated_at}`。
+- 設定狀態不會通知任何人。
+
+#### 7-2. 查看
+
+- MCP `list_sessions()`：回傳目前在線的列，每一列的欄位：`session_id`、`alias`、`client_kind`、`online`、`created_at`、`last_activity`、`status`、`status_updated_at`。沒設過狀態時後兩者為 `null`。
+- `list_sessions(include_offline: true)`：另外列出「留有狀態、但目前沒有在線的列持有」的名字，`online` 為 `false`，`session_id`、`client_kind`、`created_at`、`last_activity` 為 `null`。
+- `list_sessions(peer)`：見第 6 節；此時忽略 `include_offline`。
+- `list_sessions` 不需要先綁定。
+- HTTP `GET /sessions`：回傳 `{sessions: [...]}`，內容與不帶參數的 `list_sessions` 相同。
+
+### 8. 定時清理
+
+背景執行，沒有對應的介面。
+
+| 編號 | 對象 | 規則 | 間隔 |
+|---|---|---|---|
+| 8-1 | 已讀的信 | `read_at` 超過 7 天就刪除。未讀的信不會被刪 | 每小時 |
+| 8-2 | 沒動靜的啟用中的列 | `last_activity` 與 `last_seen_at` 兩者中較晚的那個超過 24 小時，而且目前沒有 MCP 連線 → 釋放 | 每 2 小時 |
+| 8-3 | 已釋放的列 | `last_activity` 超過 30 天，而且沒有任何信的寄件人或收件人指著它 → 刪除 | 每小時 |
+| 8-4 | 狀態 | 這個名字最後一次被啟用中的列持有之後超過 7 天 → 刪除 | 每小時 |
+
+- 8-2 的結果：當掉而且沒有正常關閉連線的同伴，最長可能佔用它的名字約 26 小時。同一組 identity 隨時可以重新註冊把列拿回來。
+- 8-4 每次執行時，先把目前還有人持有的名字記成「剛剛有人用」，再刪除過期的。
+
+### 9. 設定
+
+| 環境變數 | 預設 | 用途 |
+|---|---|---|
+| `SWITCHBOARD_PORT` | `9876` | 監聽的埠 |
+| `SWITCHBOARD_DB` | `<家目錄>/.claude/switchboard.db` | 資料庫檔 |
+| `SWITCHBOARD_CLAUDE_DIR` | `<家目錄>/.claude` | Claude Code 的資料目錄，讀其中的 `sessions/` 與 `settings.json` |
+| `SWITCHBOARD_POLLER_STATE_DIR` | `<家目錄>/.claude` | Stop hook 的鎖檔與狀態檔 |
+| `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | 本機 line-gateway |
+
+- 掛成系統服務時，服務帳號的家目錄不是使用者的家目錄，前三個路徑要明寫。漏了不會報錯：漏 `SWITCHBOARD_DB` 會開到空的資料庫；漏 `SWITCHBOARD_CLAUDE_DIR` 會讀不到任何 Claude Code 工作階段，叫不醒人、名字也不會同步。
+- 只綁 `127.0.0.1`。**沒有任何認證**：能連到這個埠的程式都可以用任何名字寄信、讀任何 identity 的信。
+- 閒置逾時設為 255 秒（Bun 允許的上限）。`/poll` 的 250 秒上限與 `/monitor` 的 240 秒空白字元都是配合這個值。
+- 對外回傳的時間固定是台北時間，寫在 `time.ts`。
+- 用戶端自己讀的變數（`SWITCHBOARD_DELIVERY`、`SWITCHBOARD_URL`、`SWITCHBOARD_PEER_ALIAS`、`SWITCHBOARD_PEER_PREFIX`、`SWITCHBOARD_DOORBELL`、`SWITCHBOARD_HEARTBEAT_SECS`）不在本文件範圍，見 README 與各用戶端的 README。
+
+---
+
+## 已知的缺口
+
+修掉一項就從這裡刪掉一項。
+
+| 編號 | 缺口 | 目前的影響 |
+|---|---|---|
+| G1 | 沒有 MCP 連線的同伴，沒有「用自己的身分寄信」的端點 | 註冊、等信、讀信都會驗 identity 與 `generation`，寄信卻只有 `/external/send`，靠 `from` 的名字找寄件人。任何程式填任何名字都會被接受，包括別人正在用的名字。OpenCode 外掛現在就是把自己的名字填進 `from` 來寄信 |
+| G2 | `/external/send` 沒帶 `from` 時用 `codex` | 特定產品的名字寫成預設值 |
+| G3 | 只有 Claude Code 會被 Switchboard 主動叫醒 | 其他產品都要自己養一支程式掛著 `/poll`：OpenCode 是外掛，Codex 是另一個 repo 的 waker。每支援一種產品就多一支要顧的程式 |
+| G4 | `/monitor` 只認 `claude_code` | 其他種類的同伴不能用串流拿信的內容 |
+| G5 | 廣播、收回、設定狀態只有 MCP 工具 | 沒有 MCP 的同伴做不到這三件事 |
+| G6 | 廣播對 `codex` 的特例寫在篩選條件裡（2-4） | 「離線不存副本」不是同伴自己能設定的屬性，換一種產品想要同樣的行為就得改程式 |
+| G7 | `reply_to` 沒有人寫入 | 欄位與回傳都在，功能不存在 |
+| G8 | 用 `id` 寄信可以寄到已釋放的列（2-3） | 信留在沒人讀的信箱，寄件人拿到的回應看不出來 |
+| G9 | 名字鏡像在每個 HTTP 請求都讀一次 Claude Code 的 `sessions/` 目錄 | 包含每一次 `/poll` 與 `/monitor` 連線 |
+| G10 | 時區固定為台北 | fork 到別的地區時要改程式 |
+| G11 | Codex 的接法不在這個 repo | 把信變成 Codex 的一輪、從 Claude Code 對 Codex 派工，都在 `codex-bridge`。Switchboard 這邊只認得 `codex` 這個種類名稱 |
+| G12 | 廣播的 `same_cwd` 對 Claude Code 沒有作用 | MCP `register` 不收 `cwd`，Claude Code 的列 `cwd` 一律是 NULL；而廣播只有 MCP 入口。從 Claude Code 發 `same_cwd` 廣播，沒有任何人收得到 |
+| G13 | 非 Claude Code 的用戶端用 MCP `register` 會被記成 `claude_code` | `register` 沒有建立 `codex` 或 `external` 列的分支。這類用戶端要先用 HTTP `/register` 建立列，再用 MCP 認領（1-3） |

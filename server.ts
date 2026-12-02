@@ -1282,7 +1282,7 @@ export async function startServer(opts: {
         status: 'unread',
         count: initial,
         alias: session.alias,
-        message: `SWITCHBOARD INBOX: ${initial} unread message(s) for role "${session.alias}" — call mcp__switchboard__read_messages to retrieve`,
+        message: `SWITCHBOARD INBOX: ${initial} unread message(s) for role "${session.alias}" — read them with read_messages (MCP) or POST /messages/read`,
       })
     }
 
@@ -1315,7 +1315,7 @@ export async function startServer(opts: {
         status: 'unread',
         count: final,
         alias: session.alias,
-        message: `SWITCHBOARD INBOX: ${final} unread message(s) for role "${session.alias}" — call mcp__switchboard__read_messages to retrieve`,
+        message: `SWITCHBOARD INBOX: ${final} unread message(s) for role "${session.alias}" — read them with read_messages (MCP) or POST /messages/read`,
       })
     }
     return Response.json({ status: 'timeout' })
