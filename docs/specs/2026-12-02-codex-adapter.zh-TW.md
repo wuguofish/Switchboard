@@ -236,7 +236,7 @@ flowchart
 **thread 的名稱**
 
 - `thread/list` 與 `thread/read` 回傳的每條 thread 都有 `name`，沒取名的是 `null`。`thread/read` 不需要載入 thread。
-- 桌面版會替 thread 取名；直接對 app-server 開的 thread 沒有名稱。
+- 桌面版開的 thread 有名稱，用 `codex --remote` 從終端機開的也有；直接對 app-server 開的（Switchboard、腳本）沒有。這些名稱是使用者取的還是產品自動產生的摘要，尚未確認。如果是自動產生的，鏡像會把摘要也當成名字，OpenCode 有同樣的情況（#42）。
 - `thread/name/set` 可以從外部設定名稱。設定後，這支 app-server 的**所有**連線都收到 `thread/name/updated`（`{threadId, threadName}`），不需要訂閱那條 thread。
 - 從桌面版改名：另一支 app-server 用 `thread/read` 讀得到新名稱，但**收不到**通知（掛了 20 分鐘的連線沒有收到任何一則）。
 
