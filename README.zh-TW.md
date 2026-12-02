@@ -85,6 +85,7 @@ powershell -File start-daemon.ps1
 | `SWITCHBOARD_CLAUDE_DIR` | `<homedir>/.claude` | Claude Code 的家目錄：socket 投遞與 alias 鏡像讀 `sessions/`，啟動檢查讀 `settings.json` |
 | `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | 幫 `<peer>:<alias>` 跨機送信的本機 line-gateway |
 | `SWITCHBOARD_CODEX_WS_URL` | 未設 | Codex app-server 的 WebSocket 位址（例如 `ws://127.0.0.1:45888`）。有設才會主動叫醒 Codex 同伴 |
+| `SWITCHBOARD_OPENCODE_URL` | 未設 | headless OpenCode server 的位址（例如 `http://127.0.0.1:4747`）。有設才會主動叫醒 OpenCode 同伴，名字也才會跟著 session 標題 |
 
 ### 掛成服務執行（建議）
 
@@ -225,13 +226,17 @@ cc_session_id 向 switchboard 註冊：
 
 Codex 的 thread 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具。Codex 掛上 Switchboard 的 MCP 之後，thread 用 `register(role, client_kind="codex", client_session_id=<thread id>)` 註冊自己；daemon 設了 `SWITCHBOARD_CODEX_WS_URL` 的話，信到時會經 Codex app-server 在那條 thread 上開一輪，帶的內容與寫進 Claude Code inbox socket 的相同。設定步驟與給 Codex 讀的說明在 [`clients/codex/`](clients/codex/README.md)。
 
+## 接 OpenCode
+
+OpenCode 的 session 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具。同一個 OpenCode server 的 session 共用一條 MCP 連線，所以由一支小外掛在每次 Switchboard 工具呼叫帶上 `client_kind="opencode"` 與 session 編號，daemon 依此決定是誰在呼叫，連線本身不綁定。session 用 `register()` 註冊自己，名字跟著標題；daemon 設了 `SWITCHBOARD_OPENCODE_URL` 的話，信到時經 OpenCode server（`prompt_async`）在那個 session 上開一輪，帶的內容與寫進 Claude Code inbox socket 的相同。直接開的畫面上的 session 由另一支 TUI 外掛等信、在畫面那支行程開一輪。外掛、設定、給 OpenCode 讀的說明與升級步驟在 [`clients/opencode-plugin/`](clients/opencode-plugin/README.md)。
+
 ## MCP 工具
 
 每個工具接 JSON 參數，回應是包在 `content[0].text` text block 裡的 JSON 字串。
 
 | 工具 | 參數 | 回傳 |
 |------|------|------|
-| `register` | `role?`、`cc_session_id?`、`client_kind?`、`client_session_id?` | `{session_id, alias, anonymous}`——帶 `cc_session_id` 時，session 有名字就以 session 名字為別名；`role` 只是沒名字前的暫用名。`client_kind` 與 `client_session_id` 一起給時：`codex` 是 Codex thread 註冊自己（第一次要帶 `role`），其他種類是認領已經用 HTTP 註冊的列 |
+| `register` | `role?`、`cc_session_id?`、`client_kind?`、`client_session_id?` | `{session_id, alias, anonymous}`——帶 `cc_session_id` 時，session 有名字就以 session 名字為別名；`role` 只是沒名字前的暫用名。`client_kind` 與 `client_session_id` 一起給時：`codex` 是 Codex thread 註冊自己（第一次要帶 `role`）；`opencode` 由 OpenCode 外掛在每次呼叫帶上（OpenCode session 註冊自己，名字跟著標題）；其他種類是認領已經用 HTTP 註冊的列 |
 | `set_alias` | `alias` | `{old_alias, new_alias}`——有名字的 Claude Code session 會被拒絕（請改 session 名字） |
 | `send` | `to`、`message` | `{message_id, delivered_notification}` |
 | `broadcast` | `message`、`scope?` | `{broadcast_id, recipient_count, notified_count}` |
@@ -250,7 +255,7 @@ Codex 的 thread 是跟 Claude Code session 一樣的同伴，用同一套 MCP �
 - `same_kind`——與寄件人同 `client_kind`，跨 cwd
 - `same_cwd`——與寄件人註冊的 `cwd` 相同，跨 kind；任一方 cwd 為 NULL 即不匹配
 
-`client_kind` 為 `opencode` 的收件人**只有在線時才寫入訊息列**——離線的 OpenCode peer 不累積任何廣播積壓；Claude Code 與 external 收件人維持離線也入列、上線再讀。`recipient_count` 與 `notified_count` 都以同一份過濾後的收件清單計算。
+範圍內的收件人不論種類、在不在線都會寫入訊息列，離線的上線再讀。`recipient_count` 與 `notified_count` 都以同一份收件清單計算。
 
 ## HTTP endpoints
 
@@ -291,7 +296,7 @@ Codex 的 thread 是跟 Claude Code session 一樣的同伴，用同一套 MCP �
   不符時回與 `/messages/read` 相同的 409 body；long-poll 等待結束後會重查 ownership，
   避免舊 owner 的長連線在新 owner 接手後還被喚醒；owner lease（`owner_seen_at`）
   也隨 poll lease 一併續租。回 JSON：
-  - `{status: "unread", count, alias, message}` — Stop-hook shim 應 `exit 2`
+  - `{status: "unread", count, alias, generation, message}` — Stop-hook shim 應 `exit 2`；`generation` 給 `/messages/read` 用
   - `{status: "timeout"}` — shim 重新撥接
   - `{status: "no-session"}` — alias 消失；shim `exit 0`
 - `GET /monitor?cc_session_id=<uuid>` — 為 Claude Code 的 `Monitor` tool 設計的長駐 chunked text stream，每行一個 event：
@@ -363,7 +368,8 @@ session 已一般化，不再是 Claude Code 專屬：
   所有釋放路徑——HTTP `/unregister`、
   MCP `unregister` 工具、MCP transport 斷線清理——都檢查 generation，舊 instance 遲到的
   下線動作不可能誤殺活著的新 instance。
-- **lease 制 online**：`online = 活的 MCP 連線 OR 進行中的 /poll(/monitor) OR 有效 lease`。
+- **lease 制 online**：`online = 活的 MCP 連線 OR 進行中（或 15 秒內結束）的 /poll(/monitor) OR 有效 lease`。
+  15 秒是給同一個用戶端兩次 poll 之間的空檔；這段時間 daemon 也不用別的方式叫醒，所以 Stop hook 剛 poll 完的 15 秒內到的信，等下一次 poll 才送到。
   每次 `/poll` 更新 `last_seen_at`；lease TTL 為 5 分鐘（涵蓋一次 250 秒 long-poll 加重連緩衝）。
   優雅退出走 generation unregister；crash 就讓 lease 自然過期。訊息的真相永遠是
   `read_at`——喚醒只是 best-effort 的門鈴。
@@ -375,9 +381,10 @@ generation/identity 驗證身分、讀取並標記自己未讀訊息的途徑。
 
 ## 內附 clients
 
-- **`clients/opencode-plugin/`** —— 把 headless OpenCode server 變成 Switchboard peer 的
-  plugin：總機 alias 附門鈴、per-session 分機（alias 跟隨 session 標題）、喚醒 prompt 內建
-  認領指引。部署方式與 `SWITCHBOARD_DOORBELL=1` 門鈴旗見該目錄的 README。
+- **`clients/opencode-plugin/`** —— 兩支小外掛。一支在每次 Switchboard 工具呼叫帶上是哪個
+  session 在呼叫（同一個 OpenCode server 的 session 共用一條 MCP 連線）；另一支替直接開的畫面上
+  的 session 等信、在畫面那支行程開一輪。session 自己用 MCP 工具註冊，名字跟著標題，信到時
+  daemon 經 OpenCode server 叫醒它（`SWITCHBOARD_OPENCODE_URL`）。安裝與升級見該目錄的 README。
 
 ## 保留 & 清理
 
@@ -417,6 +424,7 @@ waiters.ts               # UnreadWaiterRegistry，kind-qualified，/poll 和 /mo
 retention.ts             # 定期清過期訊息 + 孤兒 session
 aliases.ts               # alias 碰撞處理 + 目標解析
 codex-app-server.ts      # Codex app-server 的用戶端：開 thread、在 thread 上開一輪
+opencode-server.ts       # OpenCode server 的用戶端：查 session 標題、在 session 上開一輪
 inbox-socket.ts          # 找到 Claude Code session 的 inbox socket 並寫入
 inbox-delivery.ts        # 喚醒時帶的訊息格式
 session-names.ts         # 讀 Claude Code 的 sessions 目錄（session 名字、pid）

@@ -15,7 +15,7 @@
 1. **「15 秒內掛過 `/poll`」做在 `UnreadWaiterRegistry.isPolling` 裡，與種類無關。** 等待結束時與 `/poll` 直接回 `unread` 時都記一次時間。代價是 Claude Code 的 Stop hook 剛結束的 15 秒內到的信不經 inbox socket，等下一次 `/poll` 才送到（晚到、不會掉）。改掉會影響任務 1、4。
 2. **OpenCode server 的用戶端獨立成 `opencode-server.ts`**，比照 `codex-app-server.ts`。「這個標題算不算名字」是其中一個獨立函式 `opencodeTitleAsName`。改掉會影響任務 3、4。
 3. **`/poll` 只在 `unread` 的回應多帶 `generation`。** TUI 只在有信時需要它；`timeout` 不帶，既有測試對 `timeout` 的完整比對不變。
-4. **`/messages/read` 與 `read_messages` 的每封信多帶 `sender_kind`。** TUI 要照 `inboxDeliveryText()` 的格式組文字，少了它組不出 `kind`。只新增欄位，不改既有欄位。
+4. **`/messages/read` 不改。** TUI 照 `inboxDeliveryText()` 的格式組文字，時間自己補上星期；`/messages/read` 不回寄件人的種類，所以 TUI 組的標籤少了 `kind`。要補的話得在 `/messages/read` 多回 `sender_kind`，既有測試（`HTTP message read returns unread messages…`）比對整個回應，會跟著改，留給維護者決定。
 
 ---
 
@@ -74,22 +74,25 @@
 | 測試名稱 | 斷言 |
 |---|---|
 | `two sessions on one connection send as themselves` | A、B、A 三封的寄件人依序是 A、B、A |
-| `register creates a row and returns it unchanged the second time` | 第二次 `generation` 不變 |
-| `other tools need a registered row` | 未註冊、已釋放時回錯誤 |
-| `a bound connection cannot speak for an opencode session` | Claude Code 的連線帶 `opencode` 身分被拒，沒有寫入訊息 |
-| `a connection that carried an opencode identity needs it on every call` | 之後沒帶身分的呼叫被拒，含 `list_sessions` |
-| `identity fields do not reach the tool` | `send` 帶身分仍正常；`register` 不帶 `role` 的列是匿名 |
-| `mail to an opencode peer starts a turn carrying it` | 假 server 收到 `prompt_async`，文字等於 `inboxDeliveryText`；信已讀 |
-| `a refused turn leaves the mail unread` | 假 server 回 500 時信未讀、`delivered_notification` 為 false |
-| `a session with a TUI poll is left to the TUI` | 掛著 `/poll` 時與 15 秒內掛過時都沒有 `prompt_async` |
-| `the name follows the session title` | 改標題後 `list_sessions` 的名字跟著變，舊名字找不到、新名字寄得到 |
+| `register creates a row and returns it unchanged the second time` | 回傳相同；`generation` 1 仍可用於 `/messages/read` |
+| `register without a role or a title leaves the session anonymous` | `anonymous: true`，提示提到 session 標題 |
+| `other tools need a registered row` | 未註冊時 `send` 等五個工具回錯誤 |
+| `a bound connection cannot speak for an opencode session` | Claude Code 的連線帶 `opencode` 身分被拒，沒有寫入訊息，也沒有建立列 |
+| `a connection that named an opencode session must name one on every call` | 之後沒帶身分的呼叫被拒，含 `list_sessions`、`register` |
+| `the identity fields do not reach the tools` | 帶身分的 `set_status`、`list_sessions` 正常 |
+| `mail to an opencode peer is queued as a turn carrying it` | 假 server 收到 `prompt_async`，文字是 `inboxDeliveryText` 的格式；信已讀 |
+| `a turn the server refuses leaves the mail unread` / `an unreachable OpenCode server leaves the mail unread` | 信未讀 |
+| `a session with a TUI poll is left to the TUI, during the poll and just after it` | 掛著與 15 秒內掛過時都沒有 `prompt_async`；`/poll` 回的 `generation` 讀得到信；寬限過後改由 server 送 |
+| `a poll that answers at once counts as a TUI poll too` | 一進來就回 `unread` 的 `/poll` 也算掛過 |
+| `the name follows the session title` | 改標題後 `list_sessions` 的名字跟著變；寄給新名字時找不到會先查一次標題；舊名字找不到 |
 | `a default title is not a name` | `New session - …` 不取代名字 |
-| `a title another row holds is not taken` | 撞名不改 |
-| `set_alias is refused when the session has a title` | 工具錯誤 |
-| `unregister releases the row` / `closing the connection keeps the rows` | 名字可被別人用 / 列仍啟用 |
-| `a broadcast reaches an opencode peer like any other peer` | 離線也存副本，並開一輪 |
-| `without an OpenCode address nothing is forwarded` | 假 server 沒收到任何請求 |
-| `a Claude Code session that just polled gets its mail late, not lost` | 15 秒內到的信沒有走 socket，下一次 `/poll` 立刻回 `unread` |
+| `a title another session holds is not taken` | 撞名不改 |
+| `set_alias is refused for a session with a title and allowed without one` | 工具錯誤／照常改名 |
+| `titles are looked up at most once per interval for each session` | 間隔內只查一次 |
+| `unregister releases the row` / `closing the connection keeps the rows` | 名字可被別人用、再註冊回得來 / 列仍啟用而且叫得醒 |
+| `a broadcast reaches an opencode peer like any other peer` | 兩個 session 都開一輪；送不進去的副本留在信箱 |
+| `without an OpenCode address nothing is forwarded or looked up` | 假 server 沒收到任何請求 |
+| `a Claude Code session that just polled gets its mail late, not lost` | 沒人等時走 socket；`/poll` 剛結束時不走 socket，下一次 `/poll` 立刻回 `unread` |
 
 - [x] **步驟 2：`bun test && bunx tsc --noEmit`，全部通過**
 
