@@ -107,7 +107,7 @@ const tui: TuiPlugin = async (api) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         alias,
-        client_kind: "codex",
+        client_kind: "opencode",
         client_session_id: target.id,
         cwd: target.directory,
         owner_token: ownerToken,
@@ -159,7 +159,7 @@ const tui: TuiPlugin = async (api) => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        client_kind: "codex",
+        client_kind: "opencode",
         client_session_id: current.id,
         generation: current.generation,
         owner_token: ownerToken,
@@ -182,7 +182,7 @@ const tui: TuiPlugin = async (api) => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          client_kind: "codex",
+          client_kind: "opencode",
           client_session_id: current.id,
           generation: current.generation,
           owner_token: ownerToken,
@@ -239,7 +239,7 @@ const tui: TuiPlugin = async (api) => {
       }
 
       const claimHint = `\n\n請先用 switchboard MCP register 認領本分機:` +
-        ` client_kind='codex', client_session_id='${current.id}'。` +
+        ` client_kind='opencode', client_session_id='${current.id}'。` +
         `認領後回覆會使用同一個門牌「${current.alias}」。`
       const text = `Switchboard 站內信（${pending.messages.length} 封,已代你標記已讀）:\n\n` +
         pending.messages.map((message: any) =>
@@ -283,7 +283,7 @@ const tui: TuiPlugin = async (api) => {
           continue
         }
         const url = new URL(`${SWITCHBOARD_URL}/poll`)
-        url.searchParams.set("client_kind", "codex")
+        url.searchParams.set("client_kind", "opencode")
         url.searchParams.set("client_session_id", current.id)
         url.searchParams.set("generation", String(current.generation))
         url.searchParams.set("owner_token", ownerToken)
