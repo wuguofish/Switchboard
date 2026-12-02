@@ -103,7 +103,7 @@
 對規格的影響：
 
 - **3-4（一輪進行中又有信）定案**：不排隊，信一到就轉送，Codex 會把它插進進行中的那一輪。行為與 Claude Code 的 inbox socket 相同，不需要補任何規則。
-- **2-2（連線關閉之後）已定案**（維護者選定：連線關閉時不釋放 Codex 的列，沿用認領的規則；24 小時沒動靜就釋放的規則照常適用）。以下是當時的問題：MCP 連線關閉代表的是「thread 閒置 60 秒被卸載」，不是「thread 沒了」。如果照 Claude Code 的規則（連線關閉就釋放那一列），Codex 同伴每次閒置一分鐘就會失去名字。Claude Code 靠「行程還活著就把列救回來」補這一點，Codex 沒有對應的行程可以看。這是 Codex 機制造成的差異，怎麼處理由維護者決定，見規格 2-2。
+- **2-2（連線關閉之後）已定案**（維護者選定：連線關閉時不釋放 Codex 的列；Codex 自己呼叫 `unregister` 照常釋放；24 小時沒動靜就釋放的規則照常適用）。以下是當時的問題：MCP 連線關閉代表的是「thread 閒置 60 秒被卸載」，不是「thread 沒了」。如果照 Claude Code 的規則（連線關閉就釋放那一列），Codex 同伴每次閒置一分鐘就會失去名字。Claude Code 靠「行程還活著就把列救回來」補這一點，Codex 沒有對應的行程可以看。這是 Codex 機制造成的差異，怎麼處理由維護者決定，見規格 2-2。
 - **還沒驗的一項**：從 Codex 桌面版開的 thread。桌面版自己帶一支 app-server，跟 Switchboard 連的那一支不是同一個行程；同一條 thread 被兩支 app-server 載入時的行為，要請維護者從桌面版開一條 thread 來驗。
 
 - [x] **步驟 8：規格 2-2 定案並補上，連同本節一起 commit**
@@ -200,13 +200,16 @@ export function connectCodexAppServer(wsUrl: string): CodexAppServer
 | `register needs a role to create a row` | 列不存在而且不帶 `role` 時回工具錯誤 |
 | `register still claims an existing row` | 既有的認領測試不變、照樣通過 |
 | `closing the connection keeps the codex row` | 關掉連線後，那一列仍是啟用中，別人用名字寄信仍然找得到 |
+| `unregister releases a codex row` | Codex 的連線呼叫 `unregister` 回 `released`，名字可以被別人註冊 |
+| `unregister on a claimed external row still only unbinds` | 回 `unbound`，列還在（現況不變） |
 | `a codex peer sends and reads mail with the same tools` | 註冊後 `send` 給另一個同伴，對方看到的 `sender_alias` 是它的名字；別人寄給它的信用 `read_messages` 讀得到 |
 | `register does not create claude_code rows on this path` | `client_kind: "claude_code"` 而且列不存在時回原本的錯誤 |
 
 - [ ] **步驟 2：實作**
 
 認領分支裡，`findSessionByClientSessionId` 找不到、而且 `client_kind` 不是 `claude_code` 時：`role` 為空就丟錯，否則呼叫 `registerClientSession(db, { alias: role, client_kind, client_session_id })` 建立，之後照原本的流程綁定。
-建立之後同樣以 `ownsLifecycle = false` 綁定（規格 2-2：連線關閉時不釋放 Codex 的列）。
+把 `ownsLifecycle` 拆成 `releaseOnClose` 與 `releaseOnUnregister` 兩個旗標（規格 2-2 的表）：Claude Code 兩者皆真；認領 `claude_code` 以外、由別人用 HTTP 註冊的列兩者皆假（現況）；Codex 自己建立或重新綁回自己的列時，前者假、後者真。
+分辨「Codex 自己的列」與「別人用 HTTP 註冊後被認領的列」：種類為 `codex` 的列一律視為自己的；`external` 維持現況的認領。
 
 - [ ] **步驟 3：`bun test`，全部通過**
 

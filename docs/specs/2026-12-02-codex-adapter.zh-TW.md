@@ -28,7 +28,7 @@ Claude Code 要從零開一條新的 Codex thread 時，呼叫新增的 `start_c
 | 每一輪結束要釋放 thread | Codex 載入一條 thread 就會啟動一整組輔助行程，不釋放就一直佔著記憶體 | 3-3 |
 | 註冊時要自己帶 thread 編號 | Claude Code 的身分可以從連線反查行程得到；Codex 的連線來自 app-server，反查不到是哪一條 thread | 2-1。有沒有辦法免掉，待討論 |
 | 名字要自己取 | Claude Code 的名字鏡像自它的 `sessions/` 目錄；Codex 沒有對應的檔案 | 2-1，等同還沒命名的 Claude Code 工作階段。待討論 |
-| 連線關閉時不釋放那一列 | Claude Code 的連線關閉後靠「行程還在」把列救回來；Codex 的 thread 閒置 60 秒就被卸載，沒有行程可以看 | 2-2，沿用現有的認領規則 |
+| 連線關閉時不釋放那一列 | Claude Code 的連線關閉後靠「行程還在」把列救回來；Codex 的 thread 閒置 60 秒就被卸載，沒有行程可以看 | 2-2。自己呼叫 `unregister` 仍然會釋放，與 Claude Code 相同 |
 | 從零開一條 thread 要靠 Switchboard | Claude Code 的工作階段由使用者或它自己的指令開；Codex 的 thread 要對 app-server 下指令才開得出來 | 第 4 節 |
 
 本文件不含下列項目：
@@ -138,10 +138,15 @@ flowchart
 
 規則：
 
-- **Codex 的 MCP 連線關閉時，不釋放它的列。** 做法是沿用現有「認領」的規則：`register` 帶 `client_kind` 與 `client_session_id` 綁定的連線不擁有那一列的生命週期（現況規格 1-3），建立與認領都一樣。不新增機制。
-- 原因：Claude Code 的連線關閉後，只要行程還在，名字鏡像會把列救回來；Codex 的 thread 閒置時沒有行程可以看，照同一條規則釋放的話，它每閒置一分鐘就會失去名字。
-- 那一列在下列情況釋放，都是現有規則：有人呼叫 HTTP `/unregister`；定時清理（現況規格 8-2：24 小時沒有任何動作就釋放）。
-- 24 小時的規則對 Codex 不設例外。放著不用的 thread 會自己讓出名字；要繼續用的，再註冊一次就回來。
+| 動作 | Claude Code（現況） | Codex | OpenCode 等認領來的連線（現況） |
+|---|---|---|---|
+| MCP 連線關閉 | 釋放那一列 | **不釋放** | 不釋放 |
+| 自己呼叫 `unregister` | 釋放那一列 | 釋放那一列（與 Claude Code 相同） | 不釋放，只解除綁定（回 `unbound`） |
+
+- **連線關閉不釋放**是唯一與 Claude Code 不同的地方。原因：Claude Code 的連線關閉後，只要行程還在，名字鏡像會把列救回來；Codex 的 thread 閒置時沒有行程可以看，照同一條規則釋放的話，它每閒置一分鐘就會失去名字。
+- **`unregister` 照常釋放。** 現況的認領把「關閉時不釋放」與「`unregister` 不釋放」綁在同一個旗標上，那是因為認領來的列背後另有主人（例如 OpenCode 外掛用 HTTP 註冊並持續握著它）。Codex 的列是它自己建的，沒有別的主人，所以 `unregister` 要真的讓出名字。
+- 實作：把現有的 `ownsLifecycle` 旗標拆成兩個，「連線關閉時釋放」與「`unregister` 時釋放」。三種連線的值如上表。釋放時一樣檢查 `generation`。
+- 定時清理照現況規格 8-2：24 小時沒有任何動作就釋放，對 Codex 不設例外。放著不用的 thread 會自己讓出名字；要繼續用的，再註冊一次就回來。
 - 閒置中的 Codex 同伴照現況規格 1-6 判定為不在線，`list_sessions` 不會列出它；寄信給它的名字仍然找得到，信到的時候照第 3 節叫醒。
 
 ### 3. 叫醒 Codex 同伴
