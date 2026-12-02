@@ -30,6 +30,7 @@ import { inboxDeliveryLine, inboxDeliveryText, type InboxDelivery } from './inbo
 import { isProcessAlive, readSessionRecords, sessionNameFor } from './session-names'
 import { peerPidForClientPort } from './peer-pid'
 import { connectCodexAppServer, type CodexAppServer } from './codex-app-server'
+import { connectOpencodeServer, opencodeTitleAsName, type OpencodeServer } from './opencode-server'
 import { defaultSessionsDir } from './inbox-socket'
 import type { BroadcastScope, ClientKind, SessionRow } from './types'
 import { isSessionOnline } from './online'
@@ -49,11 +50,38 @@ interface SessionEntry {
 }
 
 const CLIENT_KINDS: readonly ClientKind[] = ['claude_code', 'codex', 'opencode', 'external']
-/** Kinds whose offline peers get no broadcast copy: nobody reads their backlog later. */
-const NO_OFFLINE_BROADCAST_KINDS: readonly ClientKind[] = ['opencode']
 const BROADCAST_SCOPES: readonly BroadcastScope[] = ['all', 'same_kind', 'same_cwd']
 /** Counted in code points, so one CJK character or emoji is one character. */
 const STATUS_MAX_CHARS = 200
+const POLL_GRACE_MS = 15_000
+/** Least time between two title lookups for one OpenCode session. */
+const OPENCODE_MIRROR_INTERVAL_MS = 5_000
+
+const OPENCODE_IDENTITY_MISSING =
+  'this connection has carried OpenCode sessions, so every call must name its session ' +
+  '(client_kind="opencode", client_session_id); this one did not. Check that the Switchboard OpenCode plugin is installed'
+const OPENCODE_IDENTITY_ON_BOUND_CONNECTION =
+  'this connection is registered as a session of its own and cannot act for an OpenCode session'
+const OPENCODE_NOT_REGISTERED = 'this OpenCode session is not registered; call register first'
+
+type ToolResult = { content: Array<{ type: 'text'; text: string }> }
+
+function textResult(body: unknown): ToolResult {
+  return { content: [{ type: 'text', text: JSON.stringify(body) }] }
+}
+
+/** The OpenCode session a tool call names, or null when it names none. */
+function opencodeSessionIdIn(args: Record<string, unknown>): string | null {
+  if (args.client_kind !== 'opencode') return null
+  const sessionId = args.client_session_id
+  return typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId.trim() : null
+}
+
+/** Tool arguments without the identity the OpenCode plugin adds to every call. */
+function withoutOpencodeIdentity(args: Record<string, unknown>): Record<string, unknown> {
+  const { client_kind: _kind, client_session_id: _sessionId, ...toolArgs } = args
+  return toolArgs
+}
 
 class RequestValidationError extends Error {}
 
@@ -198,6 +226,20 @@ export async function startServer(opts: {
    * reachable through their own MCP connection or /poll.
    */
   codexWsUrl?: string
+  /**
+   * How long after a /poll ends its client still counts as waiting, so the
+   * gap between two polls is not mistaken for "nobody is watching". Tests
+   * shorten it.
+   */
+  pollGraceMs?: number
+  /**
+   * Origin of the headless OpenCode server. With it, mail for an opencode
+   * peer is queued as a turn on its session and opencode rows take their
+   * session titles as names.
+   */
+  opencodeUrl?: string
+  /** Least time between two title lookups for one OpenCode session. Tests shorten it. */
+  opencodeMirrorIntervalMs?: number
 }): Promise<ServerHandle> {
   const db: Database = openDatabase(opts.dbPath)
   const deliverContentOverSocket =
@@ -205,6 +247,8 @@ export async function startServer(opts: {
   const sessionsDir = opts.sessionsDir ?? defaultSessionsDir()
   const peerRelayUrl = opts.peerRelayUrl ?? process.env.SWITCHBOARD_PEER_RELAY_URL ?? DEFAULT_PEER_RELAY_URL
   const codex: CodexAppServer | null = opts.codexWsUrl ? connectCodexAppServer(opts.codexWsUrl) : null
+  const opencode: OpencodeServer | null = opts.opencodeUrl ? connectOpencodeServer(opts.opencodeUrl) : null
+  const opencodeMirrorIntervalMs = opts.opencodeMirrorIntervalMs ?? OPENCODE_MIRROR_INTERVAL_MS
 
   /**
    * Claude Code rows follow the sessions directory. Runs whenever anyone uses
@@ -238,9 +282,71 @@ export async function startServer(opts: {
       }
     }
   }
+
+  /** OpenCode session id → when its title was last asked for. */
+  const opencodeTitleCheckedAt = new Map<string, number>()
+
+  /** The name the session's title gives right now; null without a reachable server or a real title. */
+  async function opencodeSessionName(sessionId: string): Promise<string | null> {
+    if (!opencode) return null
+    opencodeTitleCheckedAt.set(sessionId, Date.now())
+    return opencodeTitleAsName(await opencode.sessionTitle(sessionId))
+  }
+
+  function followOpencodeTitle(rowId: string, name: string): void {
+    const row = findSessionById(db, rowId)
+    if (!row || row.released_at !== null || row.alias === name) return
+    try {
+      setAliasWithCollisionCheck(db, row.id, name)
+      process.stderr.write(`switchboard: alias ${row.alias ?? '(anonymous)'} -> ${name} (follows OpenCode session title)\n`)
+    } catch (err) {
+      process.stderr.write(`switchboard: alias for ${row.alias ?? row.id} stays: ${err instanceof Error ? err.message : err}\n`)
+    }
+  }
+
+  /**
+   * OpenCode rows follow their session titles, as Claude Code rows follow
+   * session names. Names only: a session the server knows is not necessarily
+   * open, so nothing is renewed or released here. Each session is asked at
+   * most once per interval, and an unreachable server leaves names alone.
+   */
+  async function mirrorOpencodeNames(rows: SessionRow[]): Promise<void> {
+    if (!opencode) return
+    const now = Date.now()
+    const due = rows.filter((row) =>
+      row.client_kind === 'opencode' &&
+      row.client_session_id !== null &&
+      row.released_at === null &&
+      now - (opencodeTitleCheckedAt.get(row.client_session_id) ?? -Infinity) >= opencodeMirrorIntervalMs,
+    )
+    await Promise.all(due.map(async (row) => {
+      const name = await opencodeSessionName(row.client_session_id!)
+      if (name !== null) followOpencodeTitle(row.id, name)
+    }))
+  }
+
+  function activeOpencodeRows(): SessionRow[] {
+    return listAllSessions(db).filter((row) => row.client_kind === 'opencode' && row.released_at === null)
+  }
+
+  /**
+   * resolveTarget, asking OpenCode once for fresh titles when the name is
+   * unknown. A `<peer>:<alias>` target lives on another machine, so no title
+   * here could match it and OpenCode is not asked.
+   */
+  async function resolveRecipient(to: string): Promise<string> {
+    try {
+      return resolveTarget(db, to)
+    } catch (err) {
+      if (!(err instanceof UnknownTargetError) || !opencode || parsePeerTarget(to)) throw err
+      await mirrorOpencodeNames(activeOpencodeRows())
+      return resolveTarget(db, to)
+    }
+  }
+
   const registry = new ConnectionRegistry()
   const retention = startRetentionLoop(db, registry)
-  const waiters = new UnreadWaiterRegistry()
+  const waiters = new UnreadWaiterRegistry(opts.pollGraceMs ?? POLL_GRACE_MS)
 
   const getOrCreateExternalSender = (alias: string): string => {
     const existing = findSessionByAlias(db, alias)
@@ -306,6 +412,7 @@ export async function startServer(opts: {
         id: message.id,
         sender_id: message.sender_id,
         sender_alias: sender?.alias ?? null,
+        sender_kind: sender?.client_kind ?? 'unknown',
         reply_to: message.reply_to,
         content: message.content,
         created_at: toTaipeiISOString(message.created_at),
@@ -354,6 +461,7 @@ export async function startServer(opts: {
    */
   async function wakeIfUnwatched(recipient: SessionRow | null): Promise<boolean> {
     if (recipient?.client_kind === 'codex') return wakeCodex(recipient)
+    if (recipient?.client_kind === 'opencode') return wakeOpencode(recipient)
     if (!recipient || recipient.client_kind !== 'claude_code') return false
     if (!recipient.client_session_id || !recipient.alias) return false
     if (waiters.isPolling('claude_code', recipient.client_session_id)) return false
@@ -384,6 +492,32 @@ export async function startServer(opts: {
       await codex.startTurn(recipient.client_session_id, inboxDeliveryText(delivery))
     } catch (err) {
       process.stderr.write(`switchboard: codex wake skipped for ${recipient.alias}: ${err instanceof Error ? err.message : err}\n`)
+      return false
+    }
+    commitDelivery(delivery)
+    return true
+  }
+
+  /**
+   * The opencode counterpart of the socket wake: mail goes in as a turn
+   * queued on the session through the OpenCode server. A TUI that polls for
+   * the row (now, or within the poll grace period) delivers it in its own
+   * process instead, so the server is left alone then. The polling check
+   * runs before anything is awaited, while a poll that notify() just
+   * answered still counts.
+   */
+  async function wakeOpencode(recipient: SessionRow): Promise<boolean> {
+    if (!opencode || !recipient.client_session_id) return false
+    if (waiters.isPolling('opencode', recipient.client_session_id)) return false
+    await mirrorOpencodeNames([recipient])
+    const current = findSessionById(db, recipient.id)
+    if (!current || current.released_at !== null) return false
+    const delivery = pendingDelivery(current)
+    if (!delivery) return false
+    try {
+      await opencode.promptAsync(recipient.client_session_id, inboxDeliveryText(delivery))
+    } catch (err) {
+      process.stderr.write(`switchboard: opencode wake skipped for ${delivery.alias}: ${err instanceof Error ? err.message : err}\n`)
       return false
     }
     commitDelivery(delivery)
@@ -565,7 +699,7 @@ export async function startServer(opts: {
 
     try {
       const senderId = getOrCreateExternalSender(from)
-      const targetId = resolveTarget(db, to)
+      const targetId = await resolveRecipient(to)
       const message_id = insertMessage(db, {
         sender_id: senderId,
         recipient_id: targetId,
@@ -634,6 +768,8 @@ export async function startServer(opts: {
     // calls unregister. See bindConnection.
     let currentReleaseOnClose = true
     let currentReleaseOnUnregister = true
+    // Set once a call on this connection names an OpenCode session.
+    let carriesOpencodeSessions = false
 
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
@@ -757,7 +893,7 @@ export async function startServer(opts: {
               client_kind: {
                 type: 'string',
                 enum: CLIENT_KINDS,
-                description: 'Optional peer client kind, supplied with client_session_id. "codex": a Codex thread registers itself (role required the first time) or rebinds to its row. Other kinds: claim a row that was registered over HTTP.',
+                description: 'Optional peer client kind, supplied with client_session_id. "codex": a Codex thread registers itself (role required the first time) or rebinds to its row. "opencode": supplied on every call by the Switchboard OpenCode plugin, not by you; the session registers itself and its alias follows the session title. Other kinds: claim a row that was registered over HTTP.',
               },
               client_session_id: {
                 type: 'string',
@@ -898,11 +1034,94 @@ export async function startServer(opts: {
     }))
 
     // --- Call tool ---
+    /**
+     * Who a tool call acts for. A connection from Claude Code or Codex acts
+     * for the row it is bound to. An OpenCode server shares one connection
+     * among all its sessions, so its plugin names the session in every call
+     * (client_kind="opencode", client_session_id) and the connection itself
+     * is never bound. Once a connection has named an OpenCode session, a call
+     * without a name is refused rather than guessed.
+     */
     mcpServer.setRequestHandler(CallToolRequestSchema, async (req) => {
-      const { name, arguments: args } = req.params
+      const { name } = req.params
+      const args = (req.params.arguments as Record<string, unknown> | undefined) ?? {}
       mirrorSessionNames()
-      if (name !== 'register') autoBind()
+      const opencodeSessionId = opencodeSessionIdIn(args)
+      if (opencodeSessionId === null) {
+        if (carriesOpencodeSessions) throw new Error(OPENCODE_IDENTITY_MISSING)
+        if (name !== 'register') autoBind()
+        return callTool(name, args, currentSwitchboardId)
+      }
+      autoBind()
+      if (currentSwitchboardId) throw new Error(OPENCODE_IDENTITY_ON_BOUND_CONNECTION)
+      carriesOpencodeSessions = true
+      return callToolForOpencode(name, withoutOpencodeIdentity(args), opencodeSessionId)
+    })
 
+    /** A tool call made for an OpenCode session. Every successful call renews its row's lease. */
+    async function callToolForOpencode(name: string, args: Record<string, unknown>, sessionId: string): Promise<ToolResult> {
+      if (name === 'register') return registerOpencode(sessionId, args)
+      const row = findSessionByClientSessionId(db, 'opencode', sessionId)
+      // Looking at who is around and leaving need no row, as for an unregistered Claude Code session.
+      if (!row && (name === 'list_sessions' || name === 'unregister')) return callTool(name, args, null)
+      if (!row) throw new Error(OPENCODE_NOT_REGISTERED)
+      const result = name === 'unregister' ? unregisterOpencode(row) : await callTool(name, args, row.id)
+      updateLastActivity(db, row.id)
+      updateLastSeen(db, row.id)
+      return result
+    }
+
+    /**
+     * An OpenCode session registers itself. Its name is the session title
+     * when it has one, otherwise `role`, otherwise none. An active row comes
+     * back as it is, generation untouched; a missing or released one is
+     * created or revived.
+     */
+    async function registerOpencode(sessionId: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const role = (args.role as string | undefined) ?? null
+      const titleName = await opencodeSessionName(sessionId)
+      const existing = findSessionByClientSessionId(db, 'opencode', sessionId)
+      let rowId: string
+      if (existing) {
+        rowId = existing.id
+        if (titleName !== null) followOpencodeTitle(rowId, titleName)
+        else if (role !== null && role !== existing.alias) setAliasWithCollisionCheck(db, rowId, role)
+      } else {
+        const titleHolder = titleName === null ? null : findSessionByAlias(db, titleName)
+        if (titleHolder) {
+          process.stderr.write(`switchboard: OpenCode session ${sessionId} is not named ${titleName}: alias already taken\n`)
+        }
+        const alias = titleName !== null && !titleHolder ? titleName : role
+        rowId = registerClientSession(db, { alias, client_kind: 'opencode', client_session_id: sessionId }).id
+      }
+      updateLastActivity(db, rowId)
+      updateLastSeen(db, rowId)
+
+      const alias = findSessionById(db, rowId)?.alias ?? null
+      const responseBody: Record<string, unknown> = { session_id: rowId, alias, anonymous: alias === null }
+      if (alias === null) {
+        responseBody.hint =
+          'You are anonymous. Your alias follows your OpenCode session title once the session has one; ' +
+          'until then call set_alias(role) for a placeholder.'
+      }
+      return textResult(responseBody)
+    }
+
+    function unregisterOpencode(row: SessionRow): ToolResult {
+      const released = releaseSessionIfGeneration(db, row.id, row.generation)
+      if (row.client_session_id) opencodeTitleCheckedAt.delete(row.client_session_id)
+      return textResult({
+        status: released ? 'released' : 'stale_ignored',
+        released_alias: released ? row.alias : null,
+      })
+    }
+
+    /**
+     * The tools themselves. `callerId` is the row the call acts for (null
+     * when the connection is not registered). register and unregister here
+     * bind and unbind this connection; OpenCode sessions have their own.
+     */
+    async function callTool(name: string, args: Record<string, unknown>, callerId: string | null): Promise<ToolResult> {
       if (name === 'register') {
         const argsObj = (args as Record<string, unknown>) ?? {}
         const role = (argsObj.role as string | undefined) ?? null
@@ -996,7 +1215,7 @@ export async function startServer(opts: {
       }
 
       if (name === 'set_alias') {
-        if (!currentSwitchboardId) {
+        if (!callerId) {
           throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         }
         const alias = (args as Record<string, unknown>)?.alias as string
@@ -1005,7 +1224,7 @@ export async function startServer(opts: {
         }
 
         // Look up current alias before changing
-        const session = findSessionById(db, currentSwitchboardId)
+        const session = findSessionById(db, callerId)
         const oldAlias = session?.alias ?? null
         if (session?.client_kind === 'claude_code' && session.client_session_id) {
           const sessionName = sessionNameFor(session.client_session_id, sessionsDir)
@@ -1016,9 +1235,18 @@ export async function startServer(opts: {
             )
           }
         }
+        if (session?.client_kind === 'opencode' && session.client_session_id) {
+          const titleName = await opencodeSessionName(session.client_session_id)
+          if (titleName !== null) {
+            throw new Error(
+              `alias follows the OpenCode session title "${titleName}"; ` +
+              'rename the session instead of calling set_alias',
+            )
+          }
+        }
 
         // Will throw AliasCollisionError if taken by another session
-        setAliasWithCollisionCheck(db, currentSwitchboardId, alias)
+        setAliasWithCollisionCheck(db, callerId, alias)
 
         return {
           content: [
@@ -1031,13 +1259,13 @@ export async function startServer(opts: {
       }
 
       if (name === 'send') {
-        if (!currentSwitchboardId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
+        if (!callerId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         const to = (args as Record<string, unknown>)?.to as string
         const message = (args as Record<string, unknown>)?.message as string
-        const sender = findSessionById(db, currentSwitchboardId)
+        const sender = findSessionById(db, callerId)
         let targetId: string
         try {
-          targetId = resolveTarget(db, to)
+          targetId = await resolveRecipient(to)
           // A remote sender shows up here as an external row named
           // `<peer>:<alias>` once its mail has been delivered; nobody reads
           // that mailbox, so a reply to that name goes back across instead.
@@ -1065,14 +1293,14 @@ export async function startServer(opts: {
           }
         }
         const message_id = insertMessage(db, {
-          sender_id: currentSwitchboardId,
+          sender_id: callerId,
           recipient_id: targetId,
           broadcast_id: null,
           content: message,
         })
         const pushed = registry.pushNotification(targetId, {
           sender_alias: sender?.alias ?? null,
-          sender_id: currentSwitchboardId,
+          sender_id: callerId,
           is_broadcast: false,
         })
         // Wake any long-poll waiter for this recipient so the curl shim
@@ -1094,23 +1322,19 @@ export async function startServer(opts: {
       }
 
       if (name === 'broadcast') {
-        if (!currentSwitchboardId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
+        if (!callerId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         const argsObj = (args as Record<string, unknown>) ?? {}
         const message = argsObj.message as string
         const scope = requireBroadcastScope(argsObj.scope)
-        const sender = findSessionById(db, currentSwitchboardId)
+        const sender = findSessionById(db, callerId)
         if (!sender) throw new Error('registered sender session not found')
         const recipients = listAllSessions(db).filter((recipient) => (
-          recipient.id !== currentSwitchboardId &&
+          recipient.id !== callerId &&
           recipient.released_at === null &&
-          matchesBroadcastScope(sender, recipient, scope) &&
-          (
-            !NO_OFFLINE_BROADCAST_KINDS.includes(recipient.client_kind) ||
-            isSessionOnline(recipient, registry, waiters)
-          )
+          matchesBroadcastScope(sender, recipient, scope)
         ))
         const { broadcast_id, recipient_count, recipient_ids } = insertBroadcast(db, {
-          sender_id: currentSwitchboardId,
+          sender_id: callerId,
           recipient_ids: recipients.map((recipient) => recipient.id),
           content: message,
         })
@@ -1120,7 +1344,7 @@ export async function startServer(opts: {
         for (const id of recipient_ids) {
           const pushed = registry.pushNotification(id, {
             sender_alias: sender?.alias ?? null,
-            sender_id: currentSwitchboardId,
+            sender_id: callerId,
             is_broadcast: true,
           })
           const recipient = findSessionById(db, id)
@@ -1142,12 +1366,12 @@ export async function startServer(opts: {
       }
 
       if (name === 'read_messages') {
-        if (!currentSwitchboardId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
+        if (!callerId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         return {
           content: [{
             type: 'text',
             text: JSON.stringify({
-              messages: readUnreadMessages(currentSwitchboardId),
+              messages: readUnreadMessages(callerId),
             }),
           }],
         }
@@ -1160,6 +1384,7 @@ export async function startServer(opts: {
           const remote = await listPeerSessions(peerRelayUrl, peer.trim(), opts.fetchImpl)
           return { content: [{ type: 'text', text: JSON.stringify(remote) }] }
         }
+        await mirrorOpencodeNames(activeOpencodeRows())
         const online = onlineSessionsPublic()
         const sessions = argsObj.include_offline === true
           ? [...online, ...offlineStatusesPublic(new Set(online.flatMap(s => s.alias ?? [])))]
@@ -1170,10 +1395,10 @@ export async function startServer(opts: {
       }
 
       if (name === 'set_status') {
-        if (!currentSwitchboardId) {
+        if (!callerId) {
           throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         }
-        const alias = findSessionById(db, currentSwitchboardId)?.alias ?? null
+        const alias = findSessionById(db, callerId)?.alias ?? null
         if (alias === null) {
           throw new Error('set_status needs an alias; this session is anonymous')
         }
@@ -1198,16 +1423,16 @@ export async function startServer(opts: {
       }
 
       if (name === 'recall') {
-        if (!currentSwitchboardId) throw new Error('session not registered')
+        if (!callerId) throw new Error('session not registered')
         const message_id = (args as Record<string, unknown>)?.message_id as string
-        const recalled_count = recallMessage(db, { message_id, caller_id: currentSwitchboardId })
+        const recalled_count = recallMessage(db, { message_id, caller_id: callerId })
         return {
           content: [{ type: 'text', text: JSON.stringify({ recalled_count }) }],
         }
       }
 
       if (name === 'start_codex_thread' && codex) {
-        if (!currentSwitchboardId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
+        if (!callerId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
         const argsObj = (args as Record<string, unknown>) ?? {}
         const message = argsObj.message
         const cwd = argsObj.cwd
@@ -1215,7 +1440,7 @@ export async function startServer(opts: {
         if (typeof message !== 'string' || message.trim() === '') throw new Error('message is required and must be a non-empty string')
         if (typeof cwd !== 'string' || cwd.trim() === '') throw new Error('cwd is required and must be a non-empty string')
         if (model !== undefined && (typeof model !== 'string' || model.trim() === '')) throw new Error('model must be a non-empty string when provided')
-        const caller = findSessionById(db, currentSwitchboardId)
+        const caller = findSessionById(db, callerId)
         const threadId = await codex.startThread({ cwd: cwd.trim(), model: model?.trim() })
         // The first turn reads like any mail from the caller, so the thread
         // sees who asked and whom to answer.
@@ -1278,7 +1503,7 @@ export async function startServer(opts: {
       }
 
       throw new Error(`unknown tool: ${name}`)
-    })
+    }
 
     // Connect server to transport (starts listening for messages)
     mcpServer.connect(transport).catch((err) => {
@@ -1387,10 +1612,16 @@ export async function startServer(opts: {
 
     const initial = countUnreadBySessionId(db, session.id)
     if (initial > 0) {
+      waiters.notePoll(
+        clientKind,
+        clientSessionId,
+        ownerToken !== undefined && generation !== undefined ? { ownerToken, generation } : undefined,
+      )
       return Response.json({
         status: 'unread',
         count: initial,
         alias: session.alias,
+        generation: session.generation,
         message: `SWITCHBOARD INBOX: ${initial} unread message(s) for role "${session.alias}" — read them with read_messages (MCP) or POST /messages/read`,
       })
     }
@@ -1424,6 +1655,7 @@ export async function startServer(opts: {
         status: 'unread',
         count: final,
         alias: session.alias,
+        generation: session.generation,
         message: `SWITCHBOARD INBOX: ${final} unread message(s) for role "${session.alias}" — read them with read_messages (MCP) or POST /messages/read`,
       })
     }

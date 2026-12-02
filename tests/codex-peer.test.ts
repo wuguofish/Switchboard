@@ -122,7 +122,7 @@ test('register binds a later connection of the same thread to its row', async ()
 test('register does not create rows of other kinds on this path', async () => {
   const client = await makeClient('not-codex')
 
-  for (const client_kind of ['opencode', 'external', 'claude_code']) {
+  for (const client_kind of ['external', 'claude_code']) {
     await expect(
       client.callTool({ name: 'register', arguments: { role: 'x', client_kind, client_session_id: 'some-id' } }),
     ).rejects.toThrow(/session not found for client identity/)
@@ -173,15 +173,15 @@ test('unregister releases a codex row', async () => {
   await other.close()
 })
 
-test('unregister on a claimed opencode row still only unbinds', async () => {
+test('unregister on a claimed external row still only unbinds', async () => {
   await postJson('/register', {
-    alias: 'oc-owned',
-    client_kind: 'opencode',
-    client_session_id: 'oc-owned-1',
+    alias: 'ext-owned',
+    client_kind: 'external',
+    client_session_id: 'ext-owned-1',
     cwd: '/workspace',
   })
-  const session = await makeClient('oc-claimer')
-  await call(session, 'register', { client_kind: 'opencode', client_session_id: 'oc-owned-1' })
+  const session = await makeClient('ext-claimer')
+  await call(session, 'register', { client_kind: 'external', client_session_id: 'ext-owned-1' })
 
   const result = await call(session, 'unregister')
 

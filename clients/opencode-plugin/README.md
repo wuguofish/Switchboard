@@ -1,107 +1,138 @@
-# Switchboard OpenCode Plugins
+# Switchboard OpenCode 外掛
 
-OpenCode 端分成兩個獨立 plugin target：
+OpenCode 的 session 是跟 Claude Code 工作階段一樣的 Switchboard 同伴：用同一套 MCP 工具註冊、寄信、讀信，名字就是 session 的標題，信到的時候由 Switchboard 開一輪把內容帶進去。這兩支外掛只做 session 與 Switchboard 都做不到的事：
 
-- `switchboard.ts`：server target，負責 headless 總機與 30 分鐘活躍窗內的 server-side 分機。
-- `switchboard-tui.ts`：TUI target，只負責目前畫面上的 session，提供 direct TUI 門鈴、toast 與桌面通知。
+- `switchboard.ts`：在每次 Switchboard 工具呼叫帶上「是哪個 session 在呼叫」。同一個 OpenCode server 的 session 共用一條 MCP 連線，Switchboard 從連線分不出是誰。
+- `switchboard-tui.ts`：直接開 `opencode` 的畫面上，由畫面那支行程替目前的 session 開一輪。從別的行程開的一輪，畫面要重開才看得到。
 
-OpenCode v1 不允許同一個 module 同時 export `server` 與 `tui`，所以兩者必須維持獨立檔案。這裡是**版控正本**，部署時用複製，不要 symlink，避免 repo 開發中的半成品直接生效。
+規格在 `docs/specs/2026-12-02-opencode-adapter.zh-TW.md`。這裡是**版控正本**，部署時用複製，不要 symlink，避免 repo 開發中的半成品直接生效。OpenCode v1 不允許同一個檔案同時 export server 與 TUI 外掛，所以兩支分開。
 
-## 升級注意：`client_kind` 改為 `opencode`
+## 安裝
 
-這兩支 plugin 原本以 `client_kind: "codex"` 註冊，現在改用 `opencode`，`codex` 留給真正的 Codex thread。升級時：
+1. **OpenCode 掛上 Switchboard 的 MCP**（`~/.config/opencode/opencode.json` 或 `opencode.jsonc`，伺服器名稱用 `switchboard`）：
 
-1. 先把 Switchboard daemon 更新到認得 `opencode` 的版本並重啟。舊版 daemon 會以 400 拒絕這個種類。
-2. 正常停掉 OpenCode（headless server 與 TUI），讓 plugin 把舊的 `codex` 列註銷。沒有正常停止的話，舊的列會佔著同一個名字，新的註冊會被 409 拒絕，直到舊的列被清理（最長約 26 小時）或有人呼叫 `/unregister`。
-3. 複製新版 plugin，重新啟動 OpenCode。
+   ```json
+   {
+     "mcp": {
+       "switchboard": { "type": "remote", "url": "http://127.0.0.1:9876/mcp" }
+     }
+   }
+   ```
 
-## Headless Server Plugin
+   OpenCode 裡的工具名稱是 `<伺服器名稱>_<工具名>`，例如 `switchboard_send`。伺服器名稱不是 `switchboard` 的話，啟動 OpenCode 前設 `SWITCHBOARD_MCP_NAME=<名稱>`，外掛才認得出哪些是 Switchboard 的工具。
 
-現役檔案放在 `~/.opencode/plugins/switchboard.ts`：
+2. **身分外掛**放在全域外掛目錄，每一種 OpenCode 行程（headless server、`opencode attach`、直接開的畫面）都會載入。舊版放在 `~/.opencode/plugins/`，那是家目錄這個「專案」的外掛目錄，只有工作目錄在家目錄底下的行程會載入；全域目錄依 OpenCode 文件是 `~/.config/opencode/plugins/`（換位置之後請照「手動驗收」第 1、4 步確認直接開的畫面也有帶上身分）：
 
-```bash
-cp clients/opencode-plugin/switchboard.ts ~/.opencode/plugins/switchboard.ts
-systemctl --user restart opencode-server
+   ```bash
+   mkdir -p ~/.config/opencode/plugins
+   cp clients/opencode-plugin/switchboard.ts ~/.config/opencode/plugins/switchboard.ts
+   ```
+
+3. **TUI 外掛**放進同一個目錄，並列在 `~/.config/opencode/tui.json`（**合併**進既有設定）：
+
+   ```bash
+   cp clients/opencode-plugin/switchboard-tui.ts ~/.config/opencode/plugins/switchboard-tui.ts
+   ```
+
+   ```json
+   {
+     "$schema": "https://opencode.ai/tui.json",
+     "plugin": ["./plugins/switchboard-tui.ts"],
+     "attention": {
+       "enabled": true,
+       "notifications": true
+     }
+   }
+   ```
+
+   daemon 不在 `http://127.0.0.1:9876` 時，啟動 TUI 前設 `SWITCHBOARD_URL`。
+
+4. **daemon 設定 headless OpenCode server 的位址**，信到的時候才叫得醒、名字才跟著標題：
+
+   ```
+   SWITCHBOARD_OPENCODE_URL=http://127.0.0.1:4747
+   ```
+
+   沒設的話 session 仍然可以註冊、寄信、讀信，名字用 `register` 的 `role`；信只有開著的 TUI 會送進去。
+
+安裝或修改外掛之後，OpenCode（headless server 與畫面）都要完整重開。
+
+環境變數：
+
+| 變數 | 讀的人 | 預設 | 用途 |
+|---|---|---|---|
+| `SWITCHBOARD_MCP_NAME` | 身分外掛 | `switchboard` | OpenCode 設定裡 Switchboard 這個 MCP 伺服器的名稱 |
+| `SWITCHBOARD_URL` | TUI 外掛 | `http://127.0.0.1:9876` | Switchboard daemon 位址 |
+| `SWITCHBOARD_OPENCODE_URL` | daemon | 未設 | headless OpenCode server 的位址 |
+
+## 給 OpenCode 的說明
+
+貼進 OpenCode 的 `AGENTS.md`（全域是 `~/.config/opencode/AGENTS.md`），作用等同 Claude Code 的 SessionStart hook：
+
+```markdown
+## Switchboard
+
+Switchboard 是這台機器上不同 AI 工作階段互相找到、互傳訊息的總機。你有名為 `switchboard` 的 MCP 工具（`switchboard_register`、`switchboard_send` 等）。
+
+- 使用者要你「向 switchboard 註冊」時：呼叫 `register()`。session 有標題的話，你在 Switchboard 上的名字就是標題；
+  沒有標題時用使用者給的名字呼叫 `register(role="<名字>")`。註冊後用 `set_status` 寫一句這個 session 在做什麼。
+- 你是哪個 session 由外掛自動帶上，不用也不要自己填 `client_kind`、`client_session_id`。
+- 收到 `<switchboard from="…">` 包起來的內容，是別人經 Switchboard 寄給你的信。
+  要回信就用 `send(to="<寄件人>", message="…")`。你這一輪說的話不會自動送給對方。
+- 工具回「not registered」時先呼叫 `register()`，再做原本的事。
+- 要改名字就改 session 的標題；有標題時 `set_alias` 會被拒絕。
+- 不再需要這個名字時呼叫 `unregister`。
 ```
 
-環境變數（都可省略）：
+## 行為
 
-| 變數 | 預設 | 用途 |
-|---|---|---|
-| `SWITCHBOARD_URL` | `http://127.0.0.1:9876` | Switchboard daemon 位址 |
-| `SWITCHBOARD_PEER_ALIAS` | `opencode` | headless server 註冊的總機門牌 |
-| `SWITCHBOARD_PEER_PREFIX` | （空） | 分機 alias 前綴，server 與 TUI plugin 共用；留空則門牌就是標題本身 |
+- **註冊**：session 自己呼叫 `register`。已經註冊過、還沒釋放的話原樣回傳。
+- **名字**：session 的標題。OpenCode 自動取的 `New session - <時間>` 不算名字，這時用 `role`，兩者都沒有就是匿名（收不到信）。標題被別的同伴用掉時不改名，daemon 記一行 log。
+- **叫醒**：信到的時候，daemon 對 OpenCode server 送 `POST /session/<id>/prompt_async`，內容與 Claude Code 收到的相同；server 收下才標已讀，收不下就維持未讀。session 正在跑時 OpenCode 會排在這一輪之後。
+- **畫面上的 session**：TUI 外掛掛著 `/poll` 等信，信到時讀信、跳 toast（終端機沒有焦點時另有桌面通知，兩者都不含內文）、在畫面那支行程開一輪。TUI 掛著 `/poll` 或 15 秒內掛過時，daemon 不經 server 叫醒。切到別的 session 或關掉畫面，15 秒後改回由 server 叫醒。
+- **在線**：最後一次呼叫工具（或 TUI 的 `/poll`）5 分鐘內算在線。閒置更久時 `list_sessions` 列不到它，但寄信仍然叫得醒。
+- **釋放**：session 呼叫 `unregister`，或 24 小時沒有任何動作。OpenCode 關掉、MCP 連線斷掉都不會釋放。
+- **一條連線出現過 OpenCode session 之後，每次呼叫都要帶身分**：沒裝身分外掛的行程呼叫工具會被拒絕，不會用錯的名字寄信。
 
-只有 headless 的 `opencode-server.service` 設定 `SWITCHBOARD_DOORBELL=1`。Plugin 開頭以此旗標守門：
+## 升級（從會自己註冊、有總機門牌的舊版外掛）
 
-```typescript
-if (process.env.SWITCHBOARD_DOORBELL !== "1") return {}
-```
+舊版外掛建的列（種類 `opencode`，身分是 instance id 或外掛握著的 session 編號）不會自己消失：`opencode-server` 是被 SIGKILL 停掉的，外掛沒有機會註銷。順序：
 
-- Headless server 是唯一註冊總機門牌（`SWITCHBOARD_PEER_ALIAS`，預設 `opencode`）的行程。
-- 一般 TUI 或其他 OpenCode server 行程不設旗，不會碰總機 generation。
-- 為什麼：多個行程若共用 stable instance UUID 註冊總機，會互相 bump generation，造成 lifecycle 與訊息投遞錯亂。
+1. 更新 daemon，服務設定加上 `SWITCHBOARD_OPENCODE_URL`，重啟 daemon。
+2. 停掉 OpenCode（headless server 與所有畫面）。
+3. 釋放舊的列。先列出來（唯讀查詢）：
 
-## TUI Plugin
+   ```bash
+   sqlite3 "$SWITCHBOARD_DB" "SELECT alias, client_session_id, generation FROM sessions WHERE client_kind = 'opencode' AND released_at IS NULL"
+   ```
 
-TUI plugin 不走 server plugin 的 auto-discovery，必須放進 OpenCode config 目錄並列在 `tui.json`：
+   每一列送一次：
 
-```bash
-mkdir -p ~/.config/opencode/plugins
-cp clients/opencode-plugin/switchboard-tui.ts ~/.config/opencode/plugins/switchboard-tui.ts
-```
+   ```bash
+   curl -s -X POST http://127.0.0.1:9876/unregister -H 'content-type: application/json' \
+     -d '{"client_kind":"opencode","client_session_id":"<client_session_id>","generation":<generation>}'
+   ```
 
-把以下欄位**合併**進 `~/.config/opencode/tui.json`，保留既有設定：
-
-```json
-{
-  "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["./plugins/switchboard-tui.ts"],
-  "attention": {
-    "enabled": true,
-    "notifications": true
-  }
-}
-```
-
-安裝或修改 TUI plugin 後要完整退出再重開 TUI。它不需要 `SWITCHBOARD_DOORBELL`；如 daemon 不在預設 `http://127.0.0.1:9876`，啟動 TUI 前另設 `SWITCHBOARD_URL`。
-
-### TUI 行為
-
-- 每 750 ms 只在本機比對 `api.route.current`；只有 route/session metadata 改變或 standby retry 才重新註冊，收信 poll 則獨立長駐。
-- 每個 TUI 行程產生一顆 process-local `owner_token`，以 ownership CAS 管理目前 session；同 owner 改標題只 renew，不 bump generation。
-- 第二個視窗打開同一 session 時，`owner_conflict` 會進 standby 並顯示一次提示；每 5 秒重試，原 owner 正常離開後數秒內接手，crash 則在 5 分鐘 owner lease 過期後接手。
-- `stale_generation`／`owner_mismatch` 會立即停止該 session 的喚醒，直到使用者切走再切回才重新競逐；絕不降級成 signal-only prompt。
-- 收信順序為 owner-aware poll → read → TUI toast／blurred-only desktop notification → `promptAsync`。Toast 顯示分機名與封數；desktop notification 只顯示封數，兩者都不含信件內文。已讀 batch 會在同一 TUI 行程記憶體內序列化重試，直到 `promptAsync` 成功；行程被強制終止仍不具 durable ack 保證。
-- 不會自動切換 route。切去別的 session 或退出 TUI 時，會帶 generation 與 owner token unregister。
-
-## 分工
-
-- **總機**：只有 headless server plugin 負責，常駐接收寄給總機門牌（`SWITCHBOARD_PEER_ALIAS`）的信。
-- **Headless 分機 fallback**：server plugin 維持 30 分鐘活躍窗，讓 attach 或近期 server session 可被喚醒。
-- **畫面上的 session**：TUI plugin 以 owner token 接手精確的 route lifecycle。Headless 舊 generation 收到 409 時會安靜停止，不再送重複的 signal-only prompt。
-- **分機命名**：alias 就是 session 標題的 slug，跟其他 Switchboard client 自己取名的門牌長得一樣（例如標題 `ios-4305` → 門牌 `ios-4305`）。只有標題真的撞名時才依序補 session ID 末 8 碼、完整 session ID。設了 `SWITCHBOARD_PEER_PREFIX` 會原樣接在前面（`<前綴>-<標題slug>`）。標題變更會由目前 owner renew alias。
-- **認領**：喚醒 prompt 會指示 session 用 MCP `register(client_kind, client_session_id)` 認領自己的分機，後續回覆沿用同一門牌。
+   回 `{"status":"released"}` 就是釋放了。不想動手的話，等 24 小時由定時清理釋放；在那之前舊的列佔著它的名字，新註冊的 session 拿不到同一個名字。
+4. 換兩支外掛（上面「安裝」第 2、3 步），刪掉舊版的 `~/.opencode/plugins/switchboard.ts`、`~/.config/opencode/switchboard-instance-id`、`~/.config/opencode/switchboard-session-id`；headless server 的服務設定拿掉 `SWITCHBOARD_DOORBELL`、`SWITCHBOARD_PEER_ALIAS`、`SWITCHBOARD_PEER_PREFIX`。
+5. 啟動 OpenCode。
+6. 各 session 自己 `register`（或在 `AGENTS.md` 貼好說明後，請它註冊）。
 
 ## 手動驗收
 
-目前沒有 OpenCode TUI plugin harness；部署前至少走完以下實機驗收：
+目前沒有 OpenCode 外掛的測試框架。上線前用另外起的一支 daemon 與一支 OpenCode server 驗（不要用正式的 daemon 與 server）：
 
-1. 確認 Switchboard daemon 與 headless server 已啟動，安裝 TUI plugin 後完整重開 OpenCode。
-2. 直接執行 `opencode`（不是 attach），進入一個具名 session；確認 Switchboard 出現與標題 slug 同名的分機且在線。
-3. 從另一個 session 寄信到該分機；確認目前 TUI 顯示不含內文的 toast，terminal 失焦時才送 desktop notification，並由原 session 收到完整 prompt；畫面不可被自動切 route。
-4. 另開第二個 TUI 並進入同一 session；確認只提示一次「此 session 門鈴由另一視窗持有」，沒有 generation 互踢。關閉 owner 視窗後，standby 視窗應在數秒內取得門鈴。
-5. 在兩個不同 session 間切換；確認舊分機 generation-safe unregister、新分機註冊，切換期間沒有把信送進錯的 session。
-6. 在 owner poll 中製造 stale generation 或 owner mismatch；確認該 TUI 安靜停止喚醒，沒有 signal-only prompt 或重複 toast。
-7. 用 `opencode attach` 連 headless server 再重跑收信；確認 TUI owner 與 headless fallback 不會重複喚醒。
+1. 兩個 session A、B 先後註冊並寄信給同一個收件人，再由 A 寄第三封：三封的寄件人依序是 A、B、A。
+2. headless 上的 session 收到信：叫醒的那一輪帶著信的內容；它不做任何認領，直接 `send` 回信，寄件人是它自己的名字。
+3. 改 session 的標題之後，`list_sessions` 列出的名字跟著變，用新名字寄得到。
+4. 直接開 `opencode` 的畫面上的 session：信到時由畫面那支行程開一輪，畫面上看得到；OpenCode server 沒有收到 `prompt_async`。在 TUI 兩次 `/poll` 之間寄信，結果相同。
+5. 沒裝身分外掛的 OpenCode 呼叫工具：`register` 建出的不是 `opencode` 的列，也不會掛到別人的名字上；裝了外掛之後，同一條連線上沒帶身分的呼叫被拒絕。
+6. Claude Code 或 Codex 的連線在參數裡帶 `opencode` 身分：被拒絕，不會以那個 OpenCode session 的名字寄信。
+7. Claude Code 與 Codex 的既有測試全部通過（`bun test`）。
 
 ## 已知陷阱
 
-- **手動註冊不等於有門鈴**：session 只用 MCP `register` 建 alias，仍需要 headless 或 TUI plugin 的 poll 才能自動喚醒。
-- **server plugin 初始化不能 await 自家 API**：lazy init 可能由 session API 觸發；初始化時 await `client.session.list()` 會形成 server/plugin 互鎖。預熱一律延後非同步執行。
-- **存在性檢查走 SDK**：`client.baseUrl` 不是可用的 public property；session 查詢使用 `client.session.list()`。
-- **409 不是 endpoint outage**：generation/owner 409 必須停止喚醒；只有連線失敗或其他非 409 錯誤才允許既有 server plugin 走 signal-only fallback。
-- **總機 409 是部署異常**：總機理論上只有一個有旗行程；若它真的遇到 stale 409，會停止喚醒並等待 systemd 重啟，而不是反向搶回可能仍活著的新 generation。
 - **OpenCode 不理 SIGTERM**：headless 重啟交給 systemd（unit 已設 `KillSignal=SIGKILL`），不要手動 kill 後乾等。
-
-若現役檔案有 hotfix，修完後要同步抄回 repo 再開 PR，避免版控正本漂移。
+- **TUI 送出的信少了 `kind`**：`/messages/read` 不回寄件人的種類，TUI 開的那一輪標籤裡沒有 `kind`；daemon 經 server 送的有。
+- **同一個 session 開在兩個畫面**：兩邊都會等到信，先讀到的開一輪，另一邊讀到空的就不動作。
+- **daemon 剛重啟、TUI 還沒重新掛上 `/poll` 的那幾秒**：信由 server 送，畫面要重開才看得到那一輪。

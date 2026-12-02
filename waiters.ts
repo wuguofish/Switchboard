@@ -6,8 +6,9 @@
  *
  * Two things are tracked:
  *   1. per-session waiter callbacks (notify-on-new-message)
- *   2. kind-qualified client identities currently inside /poll (liveness
- *      signal for online/delivery status)
+ *   2. kind-qualified client identities currently inside /poll, or that left
+ *      it less than `pollGraceMs` ago (liveness signal for online/delivery
+ *      status; the grace covers the gap between two polls of one client)
  */
 
 import type { ClientKind } from './types'
@@ -24,6 +25,10 @@ export interface PollOwnership {
 export class UnreadWaiterRegistry {
   private waiters = new Map<string, Set<Waiter>>()
   private polling = new Map<string, number>()
+  /** Polling key → when a poll under it last ended (or answered without waiting). */
+  private lastPolledAt = new Map<string, number>()
+
+  constructor(private readonly pollGraceMs = 0) {}
 
   private pollingKey(
     clientKind: ClientKind,
@@ -96,7 +101,26 @@ export class UnreadWaiterRegistry {
       } else {
         this.polling.delete(pollingKey)
       }
+      this.stampPoll(pollingKey)
     }
+  }
+
+  /** Record a poll that answered at once without waiting (mail was already there). */
+  notePoll(
+    clientKind: ClientKind,
+    clientSessionId: string,
+    ownership?: PollOwnership,
+  ): void {
+    this.stampPoll(this.pollingKey(clientKind, clientSessionId, ownership))
+  }
+
+  private stampPoll(pollingKey: string): void {
+    if (this.pollGraceMs <= 0) return
+    const now = Date.now()
+    for (const [key, at] of this.lastPolledAt) {
+      if (now - at >= this.pollGraceMs) this.lastPolledAt.delete(key)
+    }
+    this.lastPolledAt.set(pollingKey, now)
   }
 
   /** Wake every waiter listening on this session. */
@@ -111,13 +135,19 @@ export class UnreadWaiterRegistry {
     for (const id of sessionIds) this.notify(id)
   }
 
-  /** True if this kind-qualified client identity is currently polling. */
+  /**
+   * True if this kind-qualified client identity is polling now, or finished
+   * a poll less than `pollGraceMs` ago and is presumably about to poll again.
+   */
   isPolling(
     clientKind: ClientKind,
     clientSessionId: string,
     ownership?: PollOwnership,
   ): boolean {
-    return this.polling.has(this.pollingKey(clientKind, clientSessionId, ownership))
+    const pollingKey = this.pollingKey(clientKind, clientSessionId, ownership)
+    if (this.polling.has(pollingKey)) return true
+    const lastPolledAt = this.lastPolledAt.get(pollingKey)
+    return lastPolledAt !== undefined && Date.now() - lastPolledAt < this.pollGraceMs
   }
 
   /**
@@ -130,5 +160,6 @@ export class UnreadWaiterRegistry {
     }
     this.waiters.clear()
     this.polling.clear()
+    this.lastPolledAt.clear()
   }
 }

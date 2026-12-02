@@ -164,7 +164,7 @@ for (const testCase of [
     queuedKind: 'external',
     queuedCwd: '/workspace/other',
     onlineCodexDelivered: true,
-    recipientCount: 2,
+    recipientCount: 3,
     notifiedCount: 1,
   },
   {
@@ -180,11 +180,11 @@ for (const testCase of [
     queuedKind: 'external',
     queuedCwd: '/workspace/shared',
     onlineCodexDelivered: true,
-    recipientCount: 2,
+    recipientCount: 3,
     notifiedCount: 1,
   },
 ] as const) {
-  test(`broadcast scope=${testCase.scope} filters recipients and never queues offline opencode`, async () => {
+  test(`broadcast scope=${testCase.scope} filters recipients and queues offline opencode like any other peer`, async () => {
     const senderIdentity = `scope-sender-${testCase.scope}`
     await postJson(REGISTER_URL, {
       alias: `scope-sender-${testCase.scope}`,
@@ -242,12 +242,14 @@ for (const testCase of [
       testCase.onlineCodexDelivered ? 'unread' : 'timeout',
     )
 
-    // An offline opencode peer must not receive a mailbox row. Polling only after
-    // the broadcast makes it online too late and must still return timeout.
+    // An offline opencode peer in scope gets a mailbox row like any other kind
+    // and reads it when it polls later.
     const offlinePoll = await fetch(
       `${POLL_URL}?client_kind=opencode&client_session_id=${offlineCodexId}&timeout_s=1`,
     )
-    expect((await offlinePoll.json()).status).toBe('timeout')
+    expect((await offlinePoll.json()).status).toBe(
+      testCase.onlineCodexDelivered ? 'unread' : 'timeout',
+    )
 
     // Claude Code and external peers keep the existing durable-mailbox
     // behavior: they were offline at send time but can read the queued row
@@ -686,7 +688,7 @@ test('claimed peer sends with peer alias and receives through the claimed MCP tr
 test('closing or unregistering a claimed peer MCP transport keeps the plugin-owned peer row active', async () => {
   const peer = await (await postJson(REGISTER_URL, {
     alias: 'claim-lifecycle-peer',
-    client_kind: 'opencode',
+    client_kind: 'external',
     client_session_id: 'claim-lifecycle-session',
     cwd: '/workspace/codex',
   })).json()
@@ -695,7 +697,7 @@ test('closing or unregistering a claimed peer MCP transport keeps the plugin-own
   await closer.callTool({
     name: 'register',
     arguments: {
-      client_kind: 'opencode',
+      client_kind: 'external',
       client_session_id: 'claim-lifecycle-session',
     },
   })
@@ -703,7 +705,7 @@ test('closing or unregistering a claimed peer MCP transport keeps the plugin-own
   await new Promise((r) => setTimeout(r, 50))
 
   const stillReadable = await postJson(MESSAGE_READ_URL, {
-    client_kind: 'opencode',
+    client_kind: 'external',
     client_session_id: 'claim-lifecycle-session',
     generation: peer.generation,
   })
@@ -713,7 +715,7 @@ test('closing or unregistering a claimed peer MCP transport keeps the plugin-own
   await unregistering.callTool({
     name: 'register',
     arguments: {
-      client_kind: 'opencode',
+      client_kind: 'external',
       client_session_id: 'claim-lifecycle-session',
     },
   })
@@ -724,7 +726,7 @@ test('closing or unregistering a claimed peer MCP transport keeps the plugin-own
   expect(unregistered).toEqual({ status: 'unbound', released_alias: null })
 
   const releaseResp = await postJson(UNREGISTER_URL, {
-    client_kind: 'opencode',
+    client_kind: 'external',
     client_session_id: 'claim-lifecycle-session',
     generation: peer.generation,
   })
@@ -1466,7 +1468,7 @@ test('an opencode peer registers, polls and reads under its own kind', async () 
   expect((await codexPoll.json()).status).toBe('no-session')
 })
 
-test('an offline opencode peer gets no broadcast copy', async () => {
+test('an offline opencode peer gets a broadcast copy', async () => {
   await postJson(REGISTER_URL, {
     alias: 'oc-offline',
     client_kind: 'opencode',
@@ -1478,7 +1480,7 @@ test('an offline opencode peer gets no broadcast copy', async () => {
   await sender.callTool({ name: 'broadcast', arguments: { message: 'to everyone' } })
 
   const poll = await fetch(`${POLL_URL}?client_kind=opencode&client_session_id=oc-offline-1&timeout_s=1`)
-  expect((await poll.json()).status).toBe('timeout')
+  expect((await poll.json()).status).toBe('unread')
   await sender.close()
 })
 
@@ -2141,6 +2143,7 @@ test('HTTP message read returns unread messages and clears subsequent poll state
       id: sent.message_id,
       sender_id: expect.any(String),
       sender_alias: 'http-read-sender',
+      sender_kind: 'claude_code',
       reply_to: null,
       content: 'read me over HTTP',
       created_at: expect.stringMatching(/\+08:00$/),
