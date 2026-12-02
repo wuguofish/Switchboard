@@ -246,7 +246,14 @@ export async function startServer(opts: {
     opts.deliverContentOverSocket ?? (crossSessionInboundSetting() === 'accept')
   const sessionsDir = opts.sessionsDir ?? defaultSessionsDir()
   const peerRelayUrl = opts.peerRelayUrl ?? process.env.SWITCHBOARD_PEER_RELAY_URL ?? DEFAULT_PEER_RELAY_URL
-  const codex: CodexAppServer | null = opts.codexWsUrl ? connectCodexAppServer(opts.codexWsUrl) : null
+  const codex: CodexAppServer | null = opts.codexWsUrl
+    ? connectCodexAppServer(opts.codexWsUrl, {
+        onThreadName: (threadId, name) => {
+          const row = findSessionByClientSessionId(db, 'codex', threadId)
+          if (row) followProductName(row.id, name, 'Codex thread name')
+        },
+      })
+    : null
   const opencode: OpencodeServer | null = opts.opencodeUrl ? connectOpencodeServer(opts.opencodeUrl) : null
   const opencodeMirrorIntervalMs = opts.opencodeMirrorIntervalMs ?? OPENCODE_MIRROR_INTERVAL_MS
 
@@ -293,15 +300,39 @@ export async function startServer(opts: {
     return opencodeTitleAsName(await opencode.sessionTitle(sessionId))
   }
 
-  function followOpencodeTitle(rowId: string, name: string): void {
+  /**
+   * Rename a row to the name its product gives the session (an OpenCode
+   * session title, a Codex thread name). A name another active row holds is
+   * left alone and logged rather than stolen.
+   */
+  function followProductName(rowId: string, name: string, source: string): void {
     const row = findSessionById(db, rowId)
     if (!row || row.released_at !== null || row.alias === name) return
     try {
       setAliasWithCollisionCheck(db, row.id, name)
-      process.stderr.write(`switchboard: alias ${row.alias ?? '(anonymous)'} -> ${name} (follows OpenCode session title)\n`)
+      process.stderr.write(`switchboard: alias ${row.alias ?? '(anonymous)'} -> ${name} (follows ${source})\n`)
     } catch (err) {
       process.stderr.write(`switchboard: alias for ${row.alias ?? row.id} stays: ${err instanceof Error ? err.message : err}\n`)
     }
+  }
+
+  function followOpencodeTitle(rowId: string, name: string): void {
+    followProductName(rowId, name, 'OpenCode session title')
+  }
+
+  /**
+   * A Codex row follows its thread's name, as a Claude Code row follows its
+   * session name. The app-server announces renames made through itself
+   * (onThreadName above); a rename made by another app-server reaches us only
+   * when we ask, so the name is also read when the thread registers and when
+   * it is woken. A thread without a name keeps the role it registered with.
+   */
+  async function followCodexThreadName(row: SessionRow): Promise<SessionRow> {
+    if (!codex || !row.client_session_id) return row
+    const name = await codex.threadName(row.client_session_id)
+    if (name === null) return row
+    followProductName(row.id, name, 'Codex thread name')
+    return findSessionById(db, row.id) ?? row
   }
 
   /**
@@ -486,7 +517,9 @@ export async function startServer(opts: {
   async function wakeCodex(recipient: SessionRow): Promise<boolean> {
     if (!codex || !recipient.client_session_id || !recipient.alias) return false
     if (waiters.isPolling('codex', recipient.client_session_id)) return false
-    const delivery = pendingDelivery(recipient)
+    const current = await followCodexThreadName(recipient)
+    if (current.released_at !== null) return false
+    const delivery = pendingDelivery(current)
     if (!delivery) return false
     try {
       await codex.startTurn(recipient.client_session_id, inboxDeliveryText(delivery))
@@ -1151,19 +1184,26 @@ export async function startServer(opts: {
             clientKindArg as ClientKind,
             clientSessionIdArg.trim(),
           )
+          // A Codex thread's own name wins over role, as a Claude Code session name does.
+          const threadName = isCodex && codex ? await codex.threadName(clientSessionIdArg.trim()) : null
           if (!claimed && isCodex) {
             // A Codex thread registers itself here; nothing registers it over HTTP first.
-            if (role === null) throw new Error('role is required to register a codex thread that has no row yet')
+            const nameIsFree = threadName !== null && findSessionByAlias(db, threadName) === null
+            const alias = nameIsFree ? threadName : role
+            if (alias === null) throw new Error('role is required to register a codex thread that has neither a row nor a name of its own yet')
             claimed = registerClientSession(db, {
-              alias: role,
+              alias,
               client_kind: 'codex',
               client_session_id: clientSessionIdArg.trim(),
             })
+          } else if (claimed && threadName !== null) {
+            followProductName(claimed.id, threadName, 'Codex thread name')
+            claimed = findSessionById(db, claimed.id)
           }
           if (!claimed) {
             throw new Error('session not found for client identity')
           }
-          if (role !== null && role !== claimed.alias) {
+          if (role !== null && role !== claimed.alias && threadName === null) {
             throw new Error(`alias mismatch for claimed session: ${claimed.alias ?? '(anonymous)'}`)
           }
           sessionId = claimed.id
@@ -1232,6 +1272,15 @@ export async function startServer(opts: {
             throw new Error(
               `alias follows the Claude Code session name "${sessionName}"; ` +
               'rename the session (/rename) instead of calling set_alias',
+            )
+          }
+        }
+        if (session?.client_kind === 'codex' && session.client_session_id && codex) {
+          const threadName = await codex.threadName(session.client_session_id)
+          if (threadName !== null) {
+            throw new Error(
+              `alias follows the Codex thread name "${threadName}"; ` +
+              'rename the thread instead of calling set_alias',
             )
           }
         }

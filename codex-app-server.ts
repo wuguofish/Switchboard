@@ -29,6 +29,11 @@ export interface CodexAppServer {
    * thread cannot be resumed or the turn is refused.
    */
   startTurn(threadId: string, text: string): Promise<void>
+  /**
+   * The name Codex has for the thread; null when it has none, or when the
+   * app-server cannot be asked. Reading it does not load the thread.
+   */
+  threadName(threadId: string): Promise<string | null>
   /** Gives up a thread no turn will complete on, e.g. one whose first turn was refused. */
   releaseThread(threadId: string): void
   stop(): void
@@ -42,7 +47,16 @@ interface Pending {
 
 export function connectCodexAppServer(
   wsUrl: string,
-  opts: { requestTimeoutMs?: number; maxTurnMs?: number; log?: (line: string) => void } = {},
+  opts: {
+    requestTimeoutMs?: number
+    maxTurnMs?: number
+    log?: (line: string) => void
+    /**
+     * Called when the app-server announces a thread's new name. It announces
+     * renames made through itself, for every thread, to every connection.
+     */
+    onThreadName?: (threadId: string, name: string) => void
+  } = {},
 ): CodexAppServer {
   const requestTimeoutMs = opts.requestTimeoutMs ?? 30_000
   const maxTurnMs = opts.maxTurnMs ?? 2 * 60 * 60 * 1000
@@ -125,6 +139,12 @@ export function connectCodexAppServer(
       const threadId = message.params?.threadId
       if (typeof threadId === 'string') release(threadId)
     }
+    if (message.method === 'thread/name/updated') {
+      const { threadId, threadName } = message.params ?? {}
+      if (typeof threadId === 'string' && typeof threadName === 'string' && threadName.trim() !== '') {
+        opts.onThreadName?.(threadId, threadName.trim())
+      }
+    }
   }
 
   function ensureConnected(): Promise<void> {
@@ -191,6 +211,17 @@ export function connectCodexAppServer(
         // waiting for a turn/completed to release it.
         if (!alreadySubscribed) release(threadId)
         throw error
+      }
+    },
+
+    async threadName(threadId) {
+      try {
+        await ensureConnected()
+        const result = await request('thread/read', { threadId })
+        const name = result?.thread?.name
+        return typeof name === 'string' && name.trim() !== '' ? name.trim() : null
+      } catch {
+        return null
       }
     },
 

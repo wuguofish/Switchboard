@@ -199,8 +199,9 @@ test('mail to a codex peer starts a turn carrying the mail', async () => {
   const sent = await call(claude, 'send', { to: 'codex-woken', message: 'please look at this' })
 
   expect(sent.delivered_notification).toBe(true)
-  expect(fake.requests.map((request) => request.method).slice(0, 2)).toEqual(['thread/resume', 'turn/start'])
-  expect(fake.requests[0].params.threadId).toBe('thread-woken')
+  const delivering = fake.requests.filter((request) => request.method !== 'thread/read')
+  expect(delivering.map((request) => request.method).slice(0, 2)).toEqual(['thread/resume', 'turn/start'])
+  expect(delivering[0].params.threadId).toBe('thread-woken')
   expect(turnTexts()).toHaveLength(1)
   expect(turnTexts()[0]).toMatch(/^<switchboard from="claude-waker" kind="claude_code" at="[^"]+">\nplease look at this\n<\/switchboard>$/)
   await claude.close()
@@ -388,4 +389,95 @@ test('start_codex_thread is offered only when a Codex app-server address is set'
   const without = await makeClient('lists-without')
   expect(await toolNames(without)).not.toContain('start_codex_thread')
   await without.close()
+})
+
+// --- the name follows the thread's name ---
+
+const requestsOf = (method: string) => fake.requests.filter((request) => request.method === method)
+
+test('a thread that has a name registers under it, whatever role says', async () => {
+  fake.threadNames.set('thread-named', 'named in codex')
+  const codex = await makeClient('codex-named')
+
+  const registered = await call(codex, 'register', { role: 'something-else', client_kind: 'codex', client_session_id: 'thread-named' })
+
+  expect(registered.alias).toBe('named in codex')
+  await codex.close()
+})
+
+test('a thread that has a name needs no role to register', async () => {
+  fake.threadNames.set('thread-named-no-role', 'only the thread name')
+  const codex = await makeClient('codex-named-no-role')
+
+  const registered = await call(codex, 'register', { client_kind: 'codex', client_session_id: 'thread-named-no-role' })
+
+  expect(registered.alias).toBe('only the thread name')
+  await codex.close()
+})
+
+test('a thread without a name keeps the role it registered with', async () => {
+  const codex = await codexPeer('role-only', 'thread-unnamed')
+
+  expect((await call(codex, 'list_sessions')).map((session: any) => session.alias)).toContain('role-only')
+  await codex.close()
+})
+
+test('naming the thread later renames its row at once', async () => {
+  const codex = await codexPeer('before-naming', 'thread-renamed')
+  const claude = await claudePeer('claude-renamer')
+
+  fake.renameThread('thread-renamed', 'after naming')
+
+  await waitFor(() => requestsOf('thread/read').length > 0)
+  await Bun.sleep(50)
+  expect((await call(claude, 'list_sessions')).map((session: any) => session.alias)).toContain('after naming')
+  await codex.close()
+  await claude.close()
+})
+
+test('a name changed where no notification reaches is picked up when the thread is woken', async () => {
+  const codex = await codexPeer('before-wake', 'thread-quiet-rename')
+  await codex.close()
+  const claude = await claudePeer('claude-quiet')
+  fake.threadNames.set('thread-quiet-rename', 'renamed elsewhere')
+
+  await call(claude, 'send', { to: 'before-wake', message: 'first' })
+  const second = await call(claude, 'send', { to: 'renamed elsewhere', message: 'second' })
+
+  expect(typeof second.message_id).toBe('string')
+  expect(requestsOf('turn/start')).toHaveLength(2)
+  await claude.close()
+})
+
+test('a thread name held by another row leaves the role in place', async () => {
+  const claude = await claudePeer('taken name')
+  fake.threadNames.set('thread-clash', 'taken name')
+  const codex = await makeClient('codex-clash')
+
+  const registered = await call(codex, 'register', { role: 'fallback-role', client_kind: 'codex', client_session_id: 'thread-clash' })
+
+  expect(registered.alias).toBe('fallback-role')
+  await codex.close()
+  await claude.close()
+})
+
+test('set_alias is refused for a thread that has a name', async () => {
+  fake.threadNames.set('thread-fixed-name', 'fixed by codex')
+  const codex = await makeClient('codex-fixed')
+  await call(codex, 'register', { client_kind: 'codex', client_session_id: 'thread-fixed-name' })
+
+  await expect(codex.callTool({ name: 'set_alias', arguments: { alias: 'my-own-pick' } })).rejects.toThrow(/follows the Codex thread name/)
+  await codex.close()
+})
+
+test('without a Codex app-server address a codex row is named by its role only', async () => {
+  await handle.stop()
+  await startWith(undefined)
+  fake.threadNames.set('thread-no-server', 'never asked')
+
+  const codex = await codexPeer('role-without-server', 'thread-no-server')
+
+  expect((await call(codex, 'list_sessions')).map((session: any) => session.alias)).toContain('role-without-server')
+  expect(fake.requests).toEqual([])
+  await codex.close()
 })

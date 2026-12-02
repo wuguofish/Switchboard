@@ -330,6 +330,12 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 - 有標題的 session 呼叫 `set_alias` 會被拒絕，提示改 session 的標題。沒有標題時可以用 `set_alias` 取暫用名。
 - 沒設 `SWITCHBOARD_OPENCODE_URL` 時，名字只來自 `role` 與 `set_alias`。
 
+#### 1-4 之二. Codex 的名字
+
+- Codex 的列跟著 thread 的名稱走，規則與上面相同，來源是 Codex app-server（要設 `SWITCHBOARD_CODEX_WS_URL`）：thread 有名稱就用名稱，沒有就用註冊時報的 `role`；有名稱的 thread 呼叫 `set_alias` 會被拒絕；名稱被別的啟用中的列佔用時不搶。
+- 更新的時機：app-server 通知改名時、thread 註冊或綁回自己的列時、叫醒之前。Claude Code 是每個請求讀一次本機目錄；Codex 要對 app-server 發請求，所以只在這三個時機讀。
+- 經由另一支 app-server 改的名稱不會有通知，要等下一次註冊或叫醒才跟上。
+
 #### 1-5. 釋放
 
 | 路徑 | 條件 |
