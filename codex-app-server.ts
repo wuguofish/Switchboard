@@ -39,6 +39,28 @@ export interface CodexAppServer {
   stop(): void
 }
 
+/**
+ * Opens the WebSocket. One case needs help: a `ws+unix://C:/…` address on
+ * Windows. Bun drops the drive letter from such a path and looks for the rest
+ * on the drive of the current directory, so a daemon running from D: cannot
+ * reach a socket on C: (seen with Bun 1.4.5; none of eight spellings of the
+ * address got through). The path is resolved inside the constructor, so the
+ * current directory is moved to that drive's root for the constructor call
+ * only. There is no await between the two chdir calls: nothing else in this
+ * process can run and see the changed directory.
+ */
+export function openWebSocket(url: string): WebSocket {
+  const drive = /^ws\+unix:\/\/([A-Za-z]:)\//.exec(url)?.[1]
+  if (process.platform !== 'win32' || !drive) return new WebSocket(url)
+  const directory = process.cwd()
+  process.chdir(`${drive}/`)
+  try {
+    return new WebSocket(url)
+  } finally {
+    process.chdir(directory)
+  }
+}
+
 interface Pending {
   resolve: (value: any) => void
   reject: (error: Error) => void
@@ -153,7 +175,7 @@ export function connectCodexAppServer(
     if (connecting) return connecting
     if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve()
     connecting = new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(wsUrl)
+      const socket = openWebSocket(wsUrl)
       let opened = false
       socket.onopen = () => {
         opened = true

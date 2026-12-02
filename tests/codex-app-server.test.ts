@@ -121,3 +121,14 @@ test('says so when the app-server is not reachable', async () => {
   await expect(unreachable.startTurn('thread-6', 'hello')).rejects.toThrow('cannot reach the Codex app-server')
   unreachable.stop()
 })
+
+test('opening a ws+unix address leaves the current directory where it was', async () => {
+  const { openWebSocket } = await import('../codex-app-server')
+  const before = process.cwd()
+
+  const socket = openWebSocket('ws+unix://C:/no/such/switchboard-test.sock')
+
+  expect(process.cwd()).toBe(before)
+  socket.onerror = () => {}
+  socket.close()
+})
