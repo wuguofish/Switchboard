@@ -51,7 +51,7 @@ Claude Code 2.1.224 起原生就有跨 session 傳訊（`ListAgents` / `SendMess
 
 ## 需求
 
-- Windows 10/11（Linux / macOS 尚未測試）
+- Windows 10/11，或有 systemd 的 Linux（macOS 尚未測試）
 - [Bun](https://bun.com) ≥ 1.3
 - 支援 MCP 的 Claude Code
 - PowerShell 5.1+（Windows 內建）
@@ -226,7 +226,7 @@ cc_session_id 向 switchboard 註冊：
 
 | 工具 | 參數 | 回傳 |
 |------|------|------|
-| `register` | `role?`、`cc_session_id?` | `{session_id, alias, anonymous}`——帶 `cc_session_id` 時，session 有名字就以 session 名字為別名；`role` 只是沒名字前的暫用名 |
+| `register` | `role?`、`cc_session_id?`、`client_kind?`、`client_session_id?` | `{session_id, alias, anonymous}`——帶 `cc_session_id` 時，session 有名字就以 session 名字為別名；`role` 只是沒名字前的暫用名。`client_kind` 與 `client_session_id` 一起給時，認領已經用 HTTP 註冊的列 |
 | `set_alias` | `alias` | `{old_alias, new_alias}`——有名字的 Claude Code session 會被拒絕（請改 session 名字） |
 | `send` | `to`、`message` | `{message_id, delivered_notification}` |
 | `broadcast` | `message`、`scope?` | `{broadcast_id, recipient_count, notified_count}` |
@@ -234,7 +234,7 @@ cc_session_id 向 switchboard 註冊：
 | `list_sessions` | `peer?`、`include_offline?` | `[{session_id, alias, client_kind, online, created_at, last_activity, status, status_updated_at}, ...]`——在線的 session，各自帶著設定的狀態（沒設過是 `null`）。`include_offline: true` 會再列出離線但保留了狀態的 alias，`online: false`，session 相關欄位為 `null`。帶 `peer` 時回那台機器的 `{peer, sessions: [{alias, client_kind, online, last_activity, status, status_updated_at}, ...]}`，alias 已帶前綴（忽略 `include_offline`） |
 | `set_status` | `text` | `{alias, status, updated_at}`——替這個 session 的 alias 設一句狀態，最多 200 字元；空字串會清除狀態，回傳 `null`。不通知任何人，別人透過 `list_sessions` 讀到。需要已註冊、有 alias 的 session |
 | `recall` | `message_id` | `{recalled_count}` |
-| `unregister` | — | `{status, released_alias}`——`status` 為 `released`、`stale_ignored`（同一 identity 已被更新世代重新註冊，未釋放任何東西）或 `already_offline` |
+| `unregister` | — | `{status, released_alias}`——`status` 為 `released`、`stale_ignored`（同一 identity 已被更新世代重新註冊，未釋放任何東西）、`unbound`（這條連線是認領來的，只解除綁定，列還在）或 `already_offline` |
 
 `to` 可以是 alias 或 session UUID，也可以寫 `<peer>:<alias>`（例如 `home:docs-writer`）送到另一台機器：本機沒有這個名字的 session 時，daemon 把訊息交給本機的 line-gateway，由它簽名後走 tunnel 送到對方機器的 gateway 與 Switchboard（見 line-gateway 的「跨機 peer」）。對方看到的寄件人是 `<self>:<alias>`。`list_sessions(peer)` 會去問那台誰在線，回來的 alias 已帶前綴。對方不通時不排隊，send 直接回錯誤。`delivered_notification` 在訊息經由活的 MCP 連線推送成功、*或*收件人依下方 lease/polling 判定為在線時回 true。這是誠實的「收件人不用人類介入也會注意到」訊號，而不是「bytes 有送到 socket」。
 
@@ -380,6 +380,7 @@ generation/identity 驗證身分、讀取並標記自己未讀訊息的途徑。
 - lease 過期超過 24 小時的 session（沒 MCP 連線、沒 polling、沒續租）由保留巡檢
   （每 2 小時一次）補蓋 released_at、讓出 alias。crash 且沒觸發 `transport.onclose` 的
   session 因此最長可能占用 alias 約 26 小時；同一 identity 隨時可透過冪等重新註冊立即取回自己的列。
+- 已釋放的 session 列，30 天沒有動作、也沒有任何訊息還指著它時刪除。
 - Stop-hook shim 偵測到 Claude Code parent 死了就自我了斷，不會留下 orphan poller。暫時性 daemon 錯誤（重啟、TCP 閃斷、5xx）會 backoff retry 而不退出，短暫 outage 不會讓 session 到下次 turn 才能接收訊息。舊版 `bun poller.ts` fallback 同樣用 `process.kill(ppid, 0)` 做 parent-pid check。
 
 ## 安全
@@ -409,6 +410,13 @@ connections.ts           # in-memory ConnectionRegistry，管 push callback
 waiters.ts               # UnreadWaiterRegistry，kind-qualified，/poll 和 /monitor 共用
 retention.ts             # 定期清過期訊息 + 孤兒 session
 aliases.ts               # alias 碰撞處理 + 目標解析
+inbox-socket.ts          # 找到 Claude Code session 的 inbox socket 並寫入
+inbox-delivery.ts        # 喚醒時帶的訊息格式
+session-names.ts         # 讀 Claude Code 的 sessions 目錄（session 名字、pid）
+peer-pid.ts              # 從本機連線反查對面是哪個行程
+peer-relay.ts            # 把 <peer>:<alias> 的信交給本機 line-gateway
+time.ts                  # UTC 儲存／台北時間回應的轉換
+types.ts                 # 共用型別
 poller.ts                # 舊版 bun 實作的 Stop-hook poller（fallback）
 poller-shim.ps1          # PowerShell Stop-hook shim（預設）
 hook-session-start.ts    # SessionStart hook，注入 cc_session_id
@@ -416,6 +424,9 @@ install-task.ps1         # 註冊 Windows 排程（舊做法）
 start-daemon.ps1         # 背景啟動 daemon
 switchboard-service.example.xml  # Windows 服務的 WinSW 設定範本
 switchboard.service.example      # Linux 的 systemd user service 範本
+clients/                 # 內附用戶端：cc-channel、opencode-plugin
+skills/                  # 給 Claude Code 的 switchboard-collaboration skill
+docs/                    # 現況規格、各功能的開發規格與計畫
 tests/                   # bun:test 測試集
 ```
 
