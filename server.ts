@@ -47,7 +47,9 @@ interface SessionEntry {
   peerLookupPort?: number
 }
 
-const CLIENT_KINDS: readonly ClientKind[] = ['claude_code', 'codex', 'external']
+const CLIENT_KINDS: readonly ClientKind[] = ['claude_code', 'codex', 'opencode', 'external']
+/** Kinds whose offline peers get no broadcast copy: nobody reads their backlog later. */
+const NO_OFFLINE_BROADCAST_KINDS: readonly ClientKind[] = ['codex', 'opencode']
 const BROADCAST_SCOPES: readonly BroadcastScope[] = ['all', 'same_kind', 'same_cwd']
 /** Counted in code points, so one CJK character or emoji is one character. */
 const STATUS_MAX_CHARS = 200
@@ -1030,7 +1032,7 @@ export async function startServer(opts: {
           recipient.released_at === null &&
           matchesBroadcastScope(sender, recipient, scope) &&
           (
-            recipient.client_kind !== 'codex' ||
+            !NO_OFFLINE_BROADCAST_KINDS.includes(recipient.client_kind) ||
             isSessionOnline(recipient, registry, waiters)
           )
         ))

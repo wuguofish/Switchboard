@@ -7,6 +7,14 @@ OpenCode 端分成兩個獨立 plugin target：
 
 OpenCode v1 不允許同一個 module 同時 export `server` 與 `tui`，所以兩者必須維持獨立檔案。這裡是**版控正本**，部署時用複製，不要 symlink，避免 repo 開發中的半成品直接生效。
 
+## 升級注意：`client_kind` 改為 `opencode`
+
+這兩支 plugin 原本以 `client_kind: "codex"` 註冊，現在改用 `opencode`，`codex` 留給真正的 Codex thread。升級時：
+
+1. 先把 Switchboard daemon 更新到認得 `opencode` 的版本並重啟。舊版 daemon 會以 400 拒絕這個種類。
+2. 正常停掉 OpenCode（headless server 與 TUI），讓 plugin 把舊的 `codex` 列註銷。沒有正常停止的話，舊的列會佔著同一個名字，新的註冊會被 409 拒絕，直到舊的列被清理（最長約 26 小時）或有人呼叫 `/unregister`。
+3. 複製新版 plugin，重新啟動 OpenCode。
+
 ## Headless Server Plugin
 
 現役檔案放在 `~/.opencode/plugins/switchboard.ts`：

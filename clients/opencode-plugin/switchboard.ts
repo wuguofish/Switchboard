@@ -2,7 +2,7 @@
  * Switchboard peer plugin for OpenCode（headless server 的門鈴）
  *
  * 職責（對應 Switchboard 雙邊 peer 設計的 client-side waker）:
- *   1. server 啟動時向 Switchboard 註冊（client_kind=codex、穩定 instance UUID、generation-aware）
+ *   1. server 啟動時向 Switchboard 註冊（client_kind=opencode、穩定 instance UUID、generation-aware）
  *   2. long-poll /poll 續租 lease;收到 unread 訊號就喚醒常駐 session
  *   3. session.idle 時透過 /external/send 回報 main
  *   4. server 內近期活躍的 session 各自註冊、收信與喚醒
@@ -113,7 +113,7 @@ export const SwitchboardPeer = async ({ client, directory }: any) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         alias: ALIAS,
-        client_kind: "codex",
+        client_kind: "opencode",
         client_session_id: instanceId,
         cwd: directory ?? process.cwd(),
       }),
@@ -129,7 +129,7 @@ export const SwitchboardPeer = async ({ client, directory }: any) => {
     await fetch(`${SWITCHBOARD_URL}/unregister`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_kind: "codex", client_session_id: instanceId, generation }),
+      body: JSON.stringify({ client_kind: "opencode", client_session_id: instanceId, generation }),
     }).catch(() => {})
   }
 
@@ -163,7 +163,7 @@ export const SwitchboardPeer = async ({ client, directory }: any) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         alias,
-        client_kind: "codex",
+        client_kind: "opencode",
         client_session_id: peer.sessionId,
         cwd: info.directory ?? directory ?? process.cwd(),
         respect_owner: true,
@@ -230,7 +230,7 @@ export const SwitchboardPeer = async ({ client, directory }: any) => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        client_kind: "codex",
+        client_kind: "opencode",
         client_session_id: peer.sessionId,
         generation,
       }),
@@ -244,7 +244,7 @@ export const SwitchboardPeer = async ({ client, directory }: any) => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          client_kind: "codex",
+          client_kind: "opencode",
           client_session_id: peer.sessionId,
           generation: peer.generation,
         }),
@@ -276,7 +276,7 @@ export const SwitchboardPeer = async ({ client, directory }: any) => {
     }
     if (messages) peer.lastWokenCount = 0
     const claimHint = `\n\n請先用 switchboard MCP register 認領本分機:` +
-      ` client_kind='codex', client_session_id='${peer.sessionId}'。` +
+      ` client_kind='opencode', client_session_id='${peer.sessionId}'。` +
       `認領後回覆會使用同一個門牌「${peer.alias}」。`
     const text = messages && messages.length
       ? `Switchboard 站內信（${messages.length} 封,已代你標記已讀）:\n\n` +
@@ -318,7 +318,7 @@ export const SwitchboardPeer = async ({ client, directory }: any) => {
         peer.pollAbort = new AbortController()
         const timeout = AbortSignal.timeout((POLL_TIMEOUT_S + 15) * 1000)
         const signal = AbortSignal.any([peer.pollAbort.signal, timeout])
-        const url = `${SWITCHBOARD_URL}/poll?client_kind=codex&client_session_id=${peer.sessionId}&timeout_s=${POLL_TIMEOUT_S}`
+        const url = `${SWITCHBOARD_URL}/poll?client_kind=opencode&client_session_id=${peer.sessionId}&timeout_s=${POLL_TIMEOUT_S}`
         const res = await fetch(url, { signal })
         const data = await res.json()
         if (data.status === "unread") {
@@ -433,7 +433,7 @@ export const SwitchboardPeer = async ({ client, directory }: any) => {
       const res = await fetch(`${SWITCHBOARD_URL}/messages/read`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ client_kind: "codex", client_session_id: instanceId, generation }),
+        body: JSON.stringify({ client_kind: "opencode", client_session_id: instanceId, generation }),
       })
       if (res.status === 409) return STALE_READ
       if (!res.ok) return null
@@ -480,7 +480,7 @@ export const SwitchboardPeer = async ({ client, directory }: any) => {
   async function pollLoop(): Promise<void> {
     while (!stopping && !totalWakeStopped) {
       try {
-        const url = `${SWITCHBOARD_URL}/poll?client_kind=codex&client_session_id=${instanceId}&timeout_s=${POLL_TIMEOUT_S}`
+        const url = `${SWITCHBOARD_URL}/poll?client_kind=opencode&client_session_id=${instanceId}&timeout_s=${POLL_TIMEOUT_S}`
         const res = await fetch(url, { signal: AbortSignal.timeout((POLL_TIMEOUT_S + 15) * 1000) })
         const data = await res.json()
         if (data.status === "unread") {

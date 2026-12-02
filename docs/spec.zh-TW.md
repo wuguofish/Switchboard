@@ -14,7 +14,7 @@ Switchboard 提供三樣東西：
 - **信箱**：點對點訊息與廣播存在 SQLite，程式重啟不會遺失；訊息有沒有被處理，以是否已讀為準。
 - **門鈴**：信寫進信箱之後，Switchboard 會通知收件人。收件人是 Claude Code 時由 Switchboard 主動叫醒；其他產品要自己掛著連線等通知。
 
-同伴分成三種（`client_kind`）：`claude_code`、`codex`、`external`。對外有兩組介面：MCP 工具（`/mcp`）給有 MCP 連線的工作階段用，HTTP 端點給沒有 MCP 連線的程式用。
+同伴分成四種（`client_kind`）：`claude_code`、`codex`、`opencode`、`external`。對外有兩組介面：MCP 工具（`/mcp`）給有 MCP 連線的工作階段用，HTTP 端點給沒有 MCP 連線的程式用。
 
 Claude Code 2.1.224 起，同一台機器上 Claude Code 之間可以用原生的 `SendMessage` 互傳，所以 Switchboard 的用途集中在原生管道到不了的地方：其他產品、廣播、另一台機器上的工作階段。
 
@@ -225,7 +225,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 
 | 代號 | 觸發時機 | 狀態碼／內容 |
 |---|---|---|
-| A | 請求內容不合格：不是 JSON、不是物件、必填欄位缺漏或空白、`client_kind` 不在三種之內、`generation` 不是正整數 | 400／`{error}`，訊息會寫出欄位名稱 |
+| A | 請求內容不合格：不是 JSON、不是物件、必填欄位缺漏或空白、`client_kind` 不在四種之內、`generation` 不是正整數 | 400／`{error}`，訊息會寫出欄位名稱 |
 | B | 註冊時名字已被別的啟用中的列佔用 | 409／`{error: "alias already taken: <名字>"}` |
 | C | 註冊時現任擁有者的 lease 還有效 | 409／`{code: "owner_conflict", error, current_generation}` |
 | D | `generation` 與現值不符 | 409／有帶 `owner_token` 時為 `{code: "stale_generation", error, current_generation}`，沒帶時只有 `{error}` |
@@ -367,7 +367,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 | `same_kind` | `client_kind` 與寄件人相同 |
 | `same_cwd` | `cwd` 與寄件人相同；任一方的 `cwd` 為 NULL 就不算 |
 
-- 種類為 `codex` 的收件人只有在線（見 1-6）才列入；離線的不存副本。其他種類離線也會存，等上線再讀。
+- 種類為 `codex` 或 `opencode` 的收件人只有在線（見 1-6）才列入；離線的不存副本。其他種類離線也會存，等上線再讀。
 - 每個收件人各寫一列，共用同一個 `broadcast_id`。
 - 沒有 HTTP 版本的廣播。
 
@@ -409,7 +409,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 | Claude Code（channel） | `clients/cc-channel` 掛 `/monitor`，轉成 `<channel>` 事件 | `/monitor` 的 `inbox` 行帶著內容，送出時標已讀 |
 | Claude Code（Monitor 工具） | 工作階段自己用 `curl -N` 掛 `/monitor` | 同上 |
 | Claude Code（Stop hook） | `poller-shim.ps1` 掛 `/poll`，有信就結束並喚醒 | 只知道數量，要再呼叫 `read_messages` |
-| OpenCode | `clients/opencode-plugin` 掛 `/poll` | 外掛呼叫 `/messages/read` |
+| OpenCode（種類 `opencode`） | `clients/opencode-plugin` 掛 `/poll` | 外掛呼叫 `/messages/read` |
 | Codex | 另一個 repo 的 `codex-bridge/waker.py` 掛 `/poll` | waker 呼叫 `/messages/read`，再對 Codex app-server 開一輪 |
 | 外部寄件人 | 不會知道 | 沒有人讀 |
 
@@ -567,7 +567,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 | G3 | 只有 Claude Code 會被 Switchboard 主動叫醒 | 其他產品都要自己養一支程式掛著 `/poll`：OpenCode 是外掛，Codex 是另一個 repo 的 waker。每支援一種產品就多一支要顧的程式 |
 | G4 | `/monitor` 只認 `claude_code` | 其他種類的同伴不能用串流拿信的內容 |
 | G5 | 廣播、收回、設定狀態只有 MCP 工具 | 沒有 MCP 的同伴做不到這三件事 |
-| G6 | 廣播對 `codex` 的特例寫在篩選條件裡（2-4） | 「離線不存副本」不是同伴自己能設定的屬性，換一種產品想要同樣的行為就得改程式 |
+| G6 | 廣播對 `codex`、`opencode` 的特例寫在篩選條件裡（2-4） | 「離線不存副本」不是同伴自己能設定的屬性，換一種產品想要同樣的行為就得改程式 |
 | G7 | `reply_to` 沒有人寫入 | 欄位與回傳都在，功能不存在 |
 | G8 | 用 `id` 寄信可以寄到已釋放的列（2-3） | 信留在沒人讀的信箱，寄件人拿到的回應看不出來 |
 | G9 | 名字鏡像在每個 HTTP 請求都讀一次 Claude Code 的 `sessions/` 目錄 | 包含每一次 `/poll` 與 `/monitor` 連線 |

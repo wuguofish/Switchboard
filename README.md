@@ -248,7 +248,7 @@ Each tool takes JSON arguments; responses are JSON inside a `content[0].text` te
 - `same_kind` — sessions sharing the sender's `client_kind`, across cwds
 - `same_cwd` — sessions sharing the sender's registered `cwd`, across kinds; if either side's cwd is NULL there is no match
 
-Codex-kind recipients are only written to when they are online at insert time — offline Codex peers accumulate **no** broadcast backlog. Claude Code and external recipients keep durable offline mailboxes. `recipient_count` and `notified_count` are both derived from the same filtered recipient set.
+Recipients of kind `codex` or `opencode` are only written to when they are online at insert time — offline peers of these kinds accumulate **no** broadcast backlog. Claude Code and external recipients keep durable offline mailboxes. `recipient_count` and `notified_count` are both derived from the same filtered recipient set.
 
 ## HTTP endpoints
 
@@ -261,7 +261,7 @@ Codex-kind recipients are only written to when they are online at insert time �
   `{message_id, delivered_notification}`.
 - `POST /register` — HTTP registration for peers that hold no MCP connection
   (e.g. the codex-bridge waker). JSON body:
-  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<stable-instance-id>", "cwd": "/abs/path" }`.
+  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"opencode"|"external", "client_session_id": "<stable-instance-id>", "cwd": "/abs/path" }`.
   Idempotent upsert keyed on `(client_kind, client_session_id)`; re-registering
   reactivates the row and bumps its generation. Returns
   `{session_id, alias, generation}`; 400 on validation errors, 409 on alias
@@ -361,7 +361,7 @@ Without `cc_session_id`, registration still succeeds (Phase 1 fallback) but ever
 
 Sessions are generalized beyond Claude Code:
 
-- **`client_kind`** namespaces identities: `claude_code`, `codex`, `external`.
+- **`client_kind`** namespaces identities: `claude_code`, `codex`, `opencode`, `external`.
   The unique-identity index is `(client_kind, client_session_id)`, so a Codex
   instance id can never collide with a Claude Code session id.
 - **Stable identity, not thread identity.** A peer's `client_session_id` is a

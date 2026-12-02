@@ -244,7 +244,7 @@ cc_session_id 向 switchboard 註冊：
 - `same_kind`——與寄件人同 `client_kind`，跨 cwd
 - `same_cwd`——與寄件人註冊的 `cwd` 相同，跨 kind；任一方 cwd 為 NULL 即不匹配
 
-`client_kind` 為 codex 的收件人**只有在線時才寫入訊息列**——離線的 Codex peer 不累積任何廣播積壓；Claude Code 與 external 收件人維持離線也入列、上線再讀。`recipient_count` 與 `notified_count` 都以同一份過濾後的收件清單計算。
+`client_kind` 為 `codex` 或 `opencode` 的收件人**只有在線時才寫入訊息列**——這兩種離線的 peer 不累積任何廣播積壓；Claude Code 與 external 收件人維持離線也入列、上線再讀。`recipient_count` 與 `notified_count` 都以同一份過濾後的收件清單計算。
 
 ## HTTP endpoints
 
@@ -255,7 +255,7 @@ cc_session_id 向 switchboard 註冊：
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`
  ；`from` 可省略，預設 `codex`。回傳 `{message_id, delivered_notification}`。
 - `POST /register` — 給不持 MCP 連線的 peer（例如 codex-bridge 的 waker）用的 HTTP 註冊。JSON body：
-  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
+  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"opencode"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
   以 `(client_kind, client_session_id)` 冪等 upsert；重複註冊會重新啟用該列並遞增 generation。回傳
   `{session_id, alias, generation}`；驗證錯誤回 400、alias 衝突回 409。
   選填 `owner_token` 啟用 ownership CAS：取得無主 identity 或接手 lease 已過期的
@@ -348,7 +348,7 @@ Claude Code 2.1.271 拿掉了 Monitor 的無逾時 `persistent` 選項——每�
 
 session 已一般化，不再是 Claude Code 專屬：
 
-- **`client_kind` 命名空間**：`claude_code`、`codex`、`external`。identity 唯一索引為
+- **`client_kind` 命名空間**：`claude_code`、`codex`、`opencode`、`external`。identity 唯一索引為
   `(client_kind, client_session_id)`，Codex 的 instance id 永遠不會跟 Claude Code 的 session id 撞衫。
 - **穩定 identity，不是 thread identity**。peer 的 `client_session_id` 是持久的 instance UUID
   （Codex waker 存在 `~/.codex/waker-instance-id`）；對話 thread id 屬 client 端狀態，絕不進資料庫。
