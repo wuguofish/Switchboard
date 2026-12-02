@@ -20,6 +20,8 @@ Codex 的 thread 是跟 Claude Code session 一樣的 Switchboard 同伴：用�
 
    沒設的話 Codex 仍然可以註冊、寄信、讀信，但不會被主動叫醒。
 
+   設定之前要知道：daemon 叫醒 thread 與開新 thread 時都帶 `approvalPolicy: "never"`，Codex 執行指令不會停下來問人，能動到哪些檔案照 Codex 自己的沙箱設定。任何已註冊的 session 都能用 `start_codex_thread` 在任意目錄開一條這樣的 thread。
+
 ## 給 Codex 的說明
 
 貼進 Codex 的 `AGENTS.md`，作用等同 Claude Code 的 SessionStart hook：

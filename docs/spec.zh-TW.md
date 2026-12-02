@@ -484,6 +484,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 - 入口只有 MCP `start_codex_thread(message, cwd, model?)`，回傳 `{thread_id}`。只在設了 `SWITCHBOARD_CODEX_WS_URL` 時出現在工具清單。呼叫的連線要已綁定。
 - 順序：請 Codex 開一條 thread（`thread/start`，帶 `cwd` 與選填的 `model`）→ 在它上面開第一輪。
+- **權限**：thread 以 `approvalPolicy: "never"` 開啟，執行指令不會停下來問人；工作目錄由呼叫者指定；能動到哪些檔案照 Codex 自己的沙箱設定。也就是說，設了 `SWITCHBOARD_CODEX_WS_URL` 之後，任何已註冊的工作階段都能在任意目錄開一條不問人的 Codex thread。經 3-6 叫醒既有的 thread 時同樣帶 `approvalPolicy: "never"`。
 - 第一輪的文字與 3-3 的格式相同，寄件人是呼叫者，所以新的 thread 看得到是誰找它。這封內容不寫進 `messages`。
 - Codex 接受第一輪就回傳，不等這一輪跑完。
 - 新的 thread 還沒有註冊，跟新開的 Claude Code 工作階段一樣。它自己 `register` 之後才有名字、才收得到之後的信；要它用什麼名字，寫在 `message` 裡。
