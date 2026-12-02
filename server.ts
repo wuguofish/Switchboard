@@ -329,12 +329,16 @@ export async function startServer(opts: {
     return listAllSessions(db).filter((row) => row.client_kind === 'opencode' && row.released_at === null)
   }
 
-  /** resolveTarget, asking OpenCode once for fresh titles when the name is unknown. */
+  /**
+   * resolveTarget, asking OpenCode once for fresh titles when the name is
+   * unknown. A `<peer>:<alias>` target lives on another machine, so no title
+   * here could match it and OpenCode is not asked.
+   */
   async function resolveRecipient(to: string): Promise<string> {
     try {
       return resolveTarget(db, to)
     } catch (err) {
-      if (!(err instanceof UnknownTargetError) || !opencode) throw err
+      if (!(err instanceof UnknownTargetError) || !opencode || parsePeerTarget(to)) throw err
       await mirrorOpencodeNames(activeOpencodeRows())
       return resolveTarget(db, to)
     }

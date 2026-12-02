@@ -382,6 +382,23 @@ test('titles are looked up at most once per interval for each session', async ()
   await claude.close()
 })
 
+test('a <peer>:<alias> target does not ask OpenCode for titles', async () => {
+  await restartWith({ opencodeMirrorIntervalMs: 0, peerRelayUrl: 'http://127.0.0.1:9' })
+  fake.titles.set('ses-local', 'Local')
+  const server = await makeClient('opencode-server')
+  await asSession(server, 'ses-local', 'register')
+  const claude = await claudePeer('claude-cross-machine')
+  fake.lookups.length = 0
+
+  await call(claude, 'send', { to: 'home:someone', message: 'hello over there' }).catch(() => undefined)
+  expect(fake.lookups).toEqual([])
+
+  await call(claude, 'send', { to: 'nobody-here', message: 'hello' }).catch(() => undefined)
+  expect(fake.lookups).toEqual(['ses-local'])
+  await server.close()
+  await claude.close()
+})
+
 // --- lifecycle ---
 
 test('unregister releases the row', async () => {

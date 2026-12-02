@@ -361,6 +361,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 
 - 第 2、3 項需要這一列有 `client_session_id`。
 - 第 2 項的 15 秒：用戶端兩次 `/poll` 之間有空檔，這段時間仍算「有人在等」，與種類無關，只記在記憶體。`/poll` 等完、或一進來就回 `unread` 時記下時間。因此通知收件人時（3-1 第 3 步）這 15 秒內不會主動叫醒：Claude Code 的 Stop hook 剛結束的 15 秒內到的信，不經 inbox socket，等下一次 `/poll` 才送到。
+- 這 15 秒的代價：原本掛著 `/poll` 或 `/monitor` 的同伴離開後 15 秒內，寄給它的信不會走別的路叫醒，留在信箱等下一封信到或它自己回來讀。信不會掉，但可能晚到；Switchboard 不會在 15 秒後補叫一次。
 - 列上有 `owner_token` 時，第 2 項只認帶著相同 `owner_token` 與 `generation` 的等待。
 - 5 分鐘的由來：`/poll` 單次最長等 250 秒，再留約 50 秒給用戶端重連。
 - 會更新 `last_seen_at` 的動作：`/poll`（見 3-4 的例外）、Claude Code 名字鏡像、帶 OpenCode 身分的工具呼叫（1-3）。其他 MCP 工具呼叫與 `/register` 只更新 `last_activity`。
