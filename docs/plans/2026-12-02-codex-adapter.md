@@ -279,11 +279,13 @@ async function wakeCodex(recipient: SessionRow): Promise<boolean> {
 
 ## PR 3：從零開一條 Codex thread
 
+> 實作時與下面寫的不同之處：測試放在 `tests/codex-peer.test.ts`。第一輪被拒絕時多做一件事：釋放那條已經開好的 thread（`CodexAppServer.releaseThread`）。
+> 步驟 4 的實測結果：`start_codex_thread` 1.3 秒回傳；新的 thread 只靠訊息裡的一句話就自己註冊並在 27 秒後用 `send` 回信；再寄第二封，9 秒後收到回信，寄件人是同一個名字。
 ### 任務 5：`start_codex_thread`
 
 **檔案：** 修改 `server.ts`、`tests/integration.test.ts`
 
-- [ ] **步驟 1：寫測試（先看它失敗）**
+- [x] **步驟 1：寫測試（先看它失敗）**
 
 | 測試名稱 | 斷言 |
 |---|---|
@@ -292,18 +294,18 @@ async function wakeCodex(recipient: SessionRow): Promise<boolean> {
 | `start_codex_thread needs a registered caller` | 未綁定的連線回工具錯誤 |
 | `start_codex_thread is not listed without codexWsUrl` | 工具清單沒有它 |
 
-- [ ] **步驟 2：實作，照規格「子流程：從零開一條 Codex thread」的順序**
+- [x] **步驟 2：實作，照規格「子流程：從零開一條 Codex thread」的順序**
 
 第一輪的文字復用 `inboxDeliveryText()`，傳入一封「寄件人是呼叫者、內容是 `message`」的信。
 
-- [ ] **步驟 3：`bun test && bunx tsc --noEmit`，全部通過**
+- [x] **步驟 3：`bun test && bunx tsc --noEmit`，全部通過**
 
-- [ ] **步驟 4：對真的 Codex 驗一次**
+- [x] **步驟 4：對真的 Codex 驗一次**
 
 操作：從一個 Claude Code 工作階段呼叫 `start_codex_thread(cwd=<某個目錄>, message="請向 switchboard 註冊成 測試名字，再用 send 回我一句 OK")`。
 預期：收到「測試名字」寄來的 OK。再對同一個名字 `send` 一封信，確認接回同一條 thread。
 
-- [ ] **步驟 5：更新兩份 README 與現況規格，commit，開 PR**
+- [x] **步驟 5：更新兩份 README 與現況規格，commit，開 PR**
 
 ---
 

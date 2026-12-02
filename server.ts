@@ -876,6 +876,24 @@ export async function startServer(opts: {
             'you can call register() again later to rejoin.',
           inputSchema: { type: 'object' as const, properties: {} },
         },
+        ...(codex ? [{
+          name: 'start_codex_thread',
+          description:
+            'Open a new Codex thread and start its first turn with your message. ' +
+            'Returns as soon as Codex has accepted the turn, not when it finishes. ' +
+            'The new thread is not registered: tell it in the message what name to ' +
+            'register under, and it answers with send once it has. To reach a ' +
+            'Codex thread that is already registered, use send.',
+          inputSchema: {
+            type: 'object' as const,
+            properties: {
+              message: { type: 'string', description: 'What the first turn carries.' },
+              cwd: { type: 'string', description: 'Absolute path of the working directory for the thread.' },
+              model: { type: 'string', description: 'Optional model; Codex uses its own default otherwise.' },
+            },
+            required: ['message', 'cwd'],
+          },
+        }] : []),
       ],
     }))
 
@@ -1186,6 +1204,39 @@ export async function startServer(opts: {
         return {
           content: [{ type: 'text', text: JSON.stringify({ recalled_count }) }],
         }
+      }
+
+      if (name === 'start_codex_thread' && codex) {
+        if (!currentSwitchboardId) throw new Error('session not registered; call register first (Claude Code: cc_session_id=<your session id>; Codex: client_kind="codex", client_session_id=<CODEX_THREAD_ID>)')
+        const argsObj = (args as Record<string, unknown>) ?? {}
+        const message = argsObj.message
+        const cwd = argsObj.cwd
+        const model = argsObj.model
+        if (typeof message !== 'string' || message.trim() === '') throw new Error('message is required and must be a non-empty string')
+        if (typeof cwd !== 'string' || cwd.trim() === '') throw new Error('cwd is required and must be a non-empty string')
+        if (model !== undefined && (typeof model !== 'string' || model.trim() === '')) throw new Error('model must be a non-empty string when provided')
+        const caller = findSessionById(db, currentSwitchboardId)
+        const threadId = await codex.startThread({ cwd: cwd.trim(), model: model?.trim() })
+        // The first turn reads like any mail from the caller, so the thread
+        // sees who asked and whom to answer.
+        const text = inboxDeliveryText({
+          alias: '',
+          messages: [{
+            id: '',
+            sender_alias: caller?.alias ?? null,
+            sender_kind: caller?.client_kind ?? 'unknown',
+            created_at: toTaipeiHeartbeatString(new Date().toISOString()),
+            content: message,
+            is_broadcast: false,
+          }],
+        })
+        try {
+          await codex.startTurn(threadId, text)
+        } catch (err) {
+          codex.releaseThread(threadId)
+          throw new Error(`Codex opened thread ${threadId} but refused its first turn: ${err instanceof Error ? err.message : err}`)
+        }
+        return { content: [{ type: 'text', text: JSON.stringify({ thread_id: threadId }) }] }
       }
 
       if (name === 'unregister') {

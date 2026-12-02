@@ -311,3 +311,81 @@ test('the forwarded thread is released when its turn completes', async () => {
   expect(fake.requests.at(-1)).toEqual({ method: 'thread/unsubscribe', params: { threadId: 'thread-release' } })
   await claude.close()
 })
+
+// --- opening a thread from nothing ---
+
+const toolNames = async (client: Client) => (await client.listTools()).tools.map((tool) => tool.name)
+
+test('start_codex_thread opens a thread and starts its first turn with the message', async () => {
+  const claude = await claudePeer('claude-opener')
+
+  const started = await call(claude, 'start_codex_thread', { message: 'please start on this', cwd: '/workspace/job' })
+
+  expect(fake.requests[0]).toEqual({ method: 'thread/start', params: { approvalPolicy: 'never', cwd: '/workspace/job' } })
+  expect(fake.requests[1].method).toBe('turn/start')
+  expect(fake.requests[1].params.threadId).toBe(started.thread_id)
+  expect(turnTexts()[0]).toMatch(/^<switchboard from="claude-opener" kind="claude_code" at="[^"]+">\nplease start on this\n<\/switchboard>$/)
+  await claude.close()
+})
+
+test('start_codex_thread passes the model along', async () => {
+  const claude = await claudePeer('claude-model')
+
+  await call(claude, 'start_codex_thread', { message: 'hi', cwd: '/workspace', model: 'some-model' })
+
+  expect(fake.requests[0].params.model).toBe('some-model')
+  await claude.close()
+})
+
+test('a thread opened this way registers itself and then gets mail on the same thread', async () => {
+  const claude = await claudePeer('claude-follow-up')
+  const started = await call(claude, 'start_codex_thread', { message: 'register as codex-fresh', cwd: '/workspace' })
+  const codex = await codexPeer('codex-fresh', started.thread_id)
+  await codex.close()
+
+  await call(claude, 'send', { to: 'codex-fresh', message: 'second message' })
+
+  const turns = fake.requests.filter((request) => request.method === 'turn/start')
+  expect(turns.map((request) => request.params.threadId)).toEqual([started.thread_id, started.thread_id])
+  await claude.close()
+})
+
+test('start_codex_thread reports a refused first turn with the thread id and releases the thread', async () => {
+  const claude = await claudePeer('claude-refused')
+  fake.rejectNextTurn = 'turn refused'
+
+  const error = await claude
+    .callTool({ name: 'start_codex_thread', arguments: { message: 'hi', cwd: '/workspace' } })
+    .then(() => null, (err: Error) => err)
+
+  const threadId = fake.requests.find((request) => request.method === 'turn/start')!.params.threadId
+  expect(error?.message).toContain('turn refused')
+  expect(error?.message).toContain(threadId)
+  await waitFor(() => fake.requests.some((request) => request.method === 'thread/unsubscribe'))
+  await claude.close()
+})
+
+test('start_codex_thread needs a registered caller, a message and a cwd', async () => {
+  const anonymous = await makeClient('not-registered')
+  await expect(
+    anonymous.callTool({ name: 'start_codex_thread', arguments: { message: 'hi', cwd: '/workspace' } }),
+  ).rejects.toThrow(/not registered/)
+  const claude = await claudePeer('claude-args')
+  await expect(claude.callTool({ name: 'start_codex_thread', arguments: { cwd: '/workspace' } })).rejects.toThrow(/message is required/)
+  await expect(claude.callTool({ name: 'start_codex_thread', arguments: { message: 'hi' } })).rejects.toThrow(/cwd is required/)
+  expect(fake.requests).toEqual([])
+  await anonymous.close()
+  await claude.close()
+})
+
+test('start_codex_thread is offered only when a Codex app-server address is set', async () => {
+  const withCodex = await makeClient('lists-with')
+  expect(await toolNames(withCodex)).toContain('start_codex_thread')
+  await withCodex.close()
+
+  await handle.stop()
+  await startWith(undefined)
+  const without = await makeClient('lists-without')
+  expect(await toolNames(without)).not.toContain('start_codex_thread')
+  await without.close()
+})

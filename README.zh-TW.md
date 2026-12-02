@@ -240,6 +240,7 @@ Codex 的 thread 是跟 Claude Code session 一樣的同伴，用同一套 MCP �
 | `set_status` | `text` | `{alias, status, updated_at}`——替這個 session 的 alias 設一句狀態，最多 200 字元；空字串會清除狀態，回傳 `null`。不通知任何人，別人透過 `list_sessions` 讀到。需要已註冊、有 alias 的 session |
 | `recall` | `message_id` | `{recalled_count}` |
 | `unregister` | — | `{status, released_alias}`——`status` 為 `released`、`stale_ignored`（同一 identity 已被更新世代重新註冊，未釋放任何東西）、`unbound`（這條連線是認領來的，只解除綁定，列還在）或 `already_offline` |
+| `start_codex_thread` | `message`、`cwd`、`model?` | `{thread_id}`——開一條新的 Codex thread，第一輪的內容是 `message`。Codex 接受第一輪就回傳，不等它跑完。只在設了 `SWITCHBOARD_CODEX_WS_URL` 時出現。新的 thread 還沒註冊，要它用什麼名字寫在 `message` 裡 |
 
 `to` 可以是 alias 或 session UUID，也可以寫 `<peer>:<alias>`（例如 `home:docs-writer`）送到另一台機器：本機沒有這個名字的 session 時，daemon 把訊息交給本機的 line-gateway，由它簽名後走 tunnel 送到對方機器的 gateway 與 Switchboard（見 line-gateway 的「跨機 peer」）。對方看到的寄件人是 `<self>:<alias>`。`list_sessions(peer)` 會去問那台誰在線，回來的 alias 已帶前綴。對方不通時不排隊，send 直接回錯誤。`delivered_notification` 在訊息經由活的 MCP 連線推送成功、*或*收件人依下方 lease/polling 判定為在線時回 true。這是誠實的「收件人不用人類介入也會注意到」訊號，而不是「bytes 有送到 socket」。
 
