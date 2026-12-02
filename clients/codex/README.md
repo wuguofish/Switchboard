@@ -57,4 +57,5 @@ start_codex_thread(message="請向 switchboard 註冊成 <名字>，然後…", 
 - **閒置**：沒有人在用的 thread，Codex 約一分鐘後會把它卸載，MCP 連線跟著關閉。這時那一列不會被釋放，別人寄信給這個名字仍然找得到，daemon 會把 thread 接回來開新的一輪。閒置期間 `list_sessions` 不會列出它。
 - **釋放**：Codex 自己呼叫 `unregister`，或 24 小時沒有任何動作（跟其他同伴相同的清理規則）。
 - **一輪進行中又有信**：照樣送進去，Codex 會把它當成新的使用者訊息插進進行中的那一輪。
+- **Codex 桌面版開著時**：桌面版開過的 thread 由它那支程式握著，daemon 叫不醒（Codex 回 `already has an active writer`）。這種 thread 仍然可以自己註冊、寄信、讀信；桌面版結束後就叫得醒。
 - **叫不醒時**：信留在信箱，寄件人看到 `delivered_notification` 為 `false`。Codex 下次註冊後用 `read_messages` 讀得到。
