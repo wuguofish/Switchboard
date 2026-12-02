@@ -28,7 +28,7 @@ Claude Code 要從零開一條新的 Codex thread 時，呼叫新增的 `start_c
 | 每一輪結束要釋放 thread | Codex 載入一條 thread 就會啟動一整組輔助行程，不釋放就一直佔著記憶體 | 3-3 |
 | 註冊時要自己帶 thread 編號 | Claude Code 的身分可以從連線反查行程得到；Codex 的連線來自 app-server，反查不到是哪一條 thread | 2-1。有沒有辦法免掉，待討論 |
 | 名字要自己取 | Claude Code 的名字鏡像自它的 `sessions/` 目錄；Codex 沒有對應的檔案，但 app-server 問得到 thread 的名稱（見「實作後的實測」） | 2-1，等同還沒命名的 Claude Code 工作階段。要不要改成鏡像，待決定 |
-| Codex 桌面版開著時，它開過的 thread 叫不醒 | 一條 thread 同時只能由一支 app-server 握著寫入權；桌面版自己帶一支 app-server，不是 Switchboard 連的那一支 | 信維持未讀（3-2 的失敗處理）。使用者要自己開 thread 時可以改用 `codex --remote`（第 6 節），那樣開的沒有這個限制。桌面版本身要不要另外處理，待決定 |
+| Codex 桌面版開著時，它開過的 thread 叫不醒 | 一條 thread 同時只能由一支 app-server 握著寫入權；桌面版自己帶一支 app-server，不是 Switchboard 連的那一支 | 信維持未讀（3-2 的失敗處理）。不處理（維護者 2026-12-02 決定）。使用者要自己開 thread 時用 `codex --remote`（第 6 節），那樣開的沒有這個限制 |
 | 連線關閉時不釋放那一列 | Claude Code 的連線關閉後靠「行程還在」把列救回來；Codex 的 thread 閒置 60 秒就被卸載，沒有行程可以看 | 2-2。自己呼叫 `unregister` 仍然會釋放，與 Claude Code 相同 |
 | 從零開一條 thread 要靠 Switchboard | Claude Code 的工作階段由使用者或它自己的指令開；Codex 的 thread 要對 app-server 下指令才開得出來 | 第 4 節 |
 
