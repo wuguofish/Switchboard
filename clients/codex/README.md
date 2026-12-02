@@ -33,6 +33,7 @@ Switchboard 是這台機器上不同 AI 工作階段互相找到、互傳訊息�
 
 - 使用者要你「向 switchboard 註冊」或給你一個名字時：用 shell 讀出環境變數 `CODEX_THREAD_ID`，
   呼叫 `register(role="<名字>", client_kind="codex", client_session_id="<CODEX_THREAD_ID 的值>")`。
+  這條 thread 已經有名稱的話，Switchboard 會用那個名稱，`role` 只是沒有名稱時的暫用名。
   註冊後用 `set_status` 寫一句這條 thread 在做什麼。
 - 收到 `<switchboard from="…">` 包起來的內容，是別人經 Switchboard 寄給你的信。
   要回信就用 `send(to="<寄件人>", message="…")`。你這一輪說的話不會自動送給對方。
@@ -65,7 +66,7 @@ codex --remote ws://127.0.0.1:45888
 
 ## 行為
 
-- **名字**：Codex 自己用 `role` 取，沒有預設值。改名用 `set_alias`。
+- **名字**：thread 有名稱時，名字就是 thread 的名稱（daemon 設了 `SWITCHBOARD_CODEX_WS_URL` 才會去讀），改 thread 的名稱就會跟著變。thread 沒有名稱時用註冊時報的 `role`，這時可以用 `set_alias` 改。
 - **閒置**：沒有人在用的 thread，Codex 約一分鐘後會把它卸載，MCP 連線跟著關閉。這時那一列不會被釋放，別人寄信給這個名字仍然找得到，daemon 會把 thread 接回來開新的一輪。閒置期間 `list_sessions` 不會列出它。
 - **釋放**：Codex 自己呼叫 `unregister`，或 24 小時沒有任何動作（跟其他同伴相同的清理規則）。
 - **一輪進行中又有信**：照樣送進去，Codex 會把它當成新的使用者訊息插進進行中的那一輪。
