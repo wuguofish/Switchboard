@@ -29,6 +29,8 @@ export interface CodexAppServer {
    * thread cannot be resumed or the turn is refused.
    */
   startTurn(threadId: string, text: string): Promise<void>
+  /** Gives up a thread no turn will complete on, e.g. one whose first turn was refused. */
+  releaseThread(threadId: string): void
   stop(): void
 }
 
@@ -190,6 +192,10 @@ export function connectCodexAppServer(
         if (!alreadySubscribed) release(threadId)
         throw error
       }
+    },
+
+    releaseThread(threadId) {
+      release(threadId)
     },
 
     stop() {
