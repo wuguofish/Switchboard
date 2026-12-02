@@ -266,6 +266,13 @@ flowchart
 - 所以使用者想自己開一條 thread、又要它隨時叫得醒，用 `--remote` 開，不要用桌面版。這不需要 Switchboard 做任何事。
 - 直接執行 `codex`（不帶 `--remote`）的情況沒有測。那樣開的畫面自己就是一支行程，推測與桌面版相同。
 
+**Codex 管理的 app-server 常駐程式與手機的遠端控制**
+
+- `codex remote-control start` 會另外起一支受管理的 app-server（`app-server --remote-control --listen unix:// --managed-daemon`），入口是 Unix domain socket `~/.codex/app-server-control/app-server-control.sock`，不聽 TCP 埠。手機配對後連的是這一支。
+- 用 `ws+unix://<socket 路徑>` 連上去，講的是同一套協定。手機開著某條 thread 時，另一條連到同一個 socket 的連線接得起那條 thread，開的一輪即時出現在手機上。
+- 所以要同時用手機、終端機與 Switchboard，就讓三者都連這一支，`SWITCHBOARD_CODEX_WS_URL` 填 `ws+unix://…`。
+- Windows 上的限制：Bun（1.4.5）解析 `ws+unix://C:/…` 時會丟掉磁碟代號，只在目前目錄所在的磁碟找。`codex-app-server.ts` 的 `openWebSocket()` 在建立連線的那一刻把目前目錄暫時移到那顆磁碟的根目錄來繞過；這段是同步的，中間沒有其他程式能執行。
+
 **thread 的名稱**
 
 - `thread/list` 與 `thread/read` 回傳的每條 thread 都有 `name`，沒取名的是 `null`。`thread/read` 不需要載入 thread。

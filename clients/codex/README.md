@@ -18,6 +18,15 @@ Codex 的 thread 是跟 Claude Code session 一樣的 Switchboard 同伴：用�
    SWITCHBOARD_CODEX_WS_URL=ws://127.0.0.1:45888
    ```
 
+   位址有兩種寫法，看 app-server 是怎麼啟動的：
+
+   | app-server | 位址 |
+   |---|---|
+   | 自己用 `codex app-server --listen ws://127.0.0.1:45888` 起的 | `ws://127.0.0.1:45888` |
+   | Codex 管理的常駐程式（`codex app-server daemon start`，或 `codex remote-control start`，手機的遠端控制連的就是它） | `ws+unix://<家目錄>/.codex/app-server-control/app-server-control.sock`，Windows 上寫成 `ws+unix://C:/Users/<使用者>/.codex/app-server-control/app-server-control.sock` |
+
+   一條 thread 同時只能由一支 app-server 握著，所以所有用戶端（daemon、終端機的 `codex --remote`、手機）要連同一支。要用手機的遠端控制就選常駐程式那一支。
+
    沒設的話 Codex 仍然可以註冊、寄信、讀信，但不會被主動叫醒。
 
    設定之前要知道：daemon 叫醒 thread 與開新 thread 時都帶 `approvalPolicy: "never"`，Codex 執行指令不會停下來問人，能動到哪些檔案照 Codex 自己的沙箱設定。任何已註冊的 session 都能用 `start_codex_thread` 在任意目錄開一條這樣的 thread。
