@@ -479,6 +479,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 - 一輪進行中又有信：照樣送出新的一輪。Codex 會把它當成新的使用者訊息插進進行中的那一輪。
 - 第一次需要時才連線；斷線後下一次需要時重連。Codex app-server 沒開不影響 Switchboard 啟動。
 - Codex 用 `send` 自己回信。Switchboard 不會把那一輪的輸出轉給任何人。
+- 一條 thread 同時只能由一支 app-server 握著。Codex 桌面版自己帶一支 app-server，它開著的時候，它開過的 thread 接不起來（Codex 回 `already has an active writer`），照上面「接不起 thread」處理；桌面版結束後就接得起來。
 
 #### 3-7. 從零開一條 Codex thread
 

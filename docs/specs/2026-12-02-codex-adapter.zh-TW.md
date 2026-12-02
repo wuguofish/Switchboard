@@ -27,7 +27,8 @@ Claude Code 要從零開一條新的 Codex thread 時，呼叫新增的 `start_c
 | 叫醒要經過 app-server | Codex 沒有 inbox socket；要讓一條 thread 開始新的一輪，只能對 app-server 下指令 | 第 3 節 |
 | 每一輪結束要釋放 thread | Codex 載入一條 thread 就會啟動一整組輔助行程，不釋放就一直佔著記憶體 | 3-3 |
 | 註冊時要自己帶 thread 編號 | Claude Code 的身分可以從連線反查行程得到；Codex 的連線來自 app-server，反查不到是哪一條 thread | 2-1。有沒有辦法免掉，待討論 |
-| 名字要自己取 | Claude Code 的名字鏡像自它的 `sessions/` 目錄；Codex 沒有對應的檔案 | 2-1，等同還沒命名的 Claude Code 工作階段。待討論 |
+| 名字要自己取 | Claude Code 的名字鏡像自它的 `sessions/` 目錄；Codex 沒有對應的檔案，但 app-server 問得到 thread 的名稱（見「實作後的實測」） | 2-1，等同還沒命名的 Claude Code 工作階段。要不要改成鏡像，待決定 |
+| Codex 桌面版開著時，它開過的 thread 叫不醒 | 一條 thread 同時只能由一支 app-server 握著寫入權；桌面版自己帶一支 app-server，不是 Switchboard 連的那一支 | 信維持未讀（3-2 的失敗處理）。怎麼處理，待討論 |
 | 連線關閉時不釋放那一列 | Claude Code 的連線關閉後靠「行程還在」把列救回來；Codex 的 thread 閒置 60 秒就被卸載，沒有行程可以看 | 2-2。自己呼叫 `unregister` 仍然會釋放，與 Claude Code 相同 |
 | 從零開一條 thread 要靠 Switchboard | Claude Code 的工作階段由使用者或它自己的指令開；Codex 的 thread 要對 app-server 下指令才開得出來 | 第 4 節 |
 
@@ -216,7 +217,32 @@ flowchart
 - 第一次需要時才連線；斷線後下一次需要時重連。Codex app-server 沒開不影響 Switchboard 啟動。
 - 第 1、2 節不依賴這個設定：沒有設定時 Codex 仍然可以掛 MCP、註冊、寄信、讀信，只是不會被 Switchboard 主動叫醒。
 
-### 6. 從 `codex-bridge` 搬進來的範圍
+### 6. 實作後的實測（Codex 桌面版與 thread 名稱）
+
+2026-12-02，Switchboard 連的 app-server 是 Codex CLI 0.173.0，桌面版自帶的是 0.171.0 的測試版。兩支是不同的行程，讀同一份 thread 紀錄。
+
+**桌面版開的 thread**
+
+| 情況 | 另一支 app-server 接起來（`thread/resume`） |
+|---|---|
+| 桌面版開著，停在那條 thread 上 | 被拒絕：`thread <編號> already has an active writer` |
+| 桌面版開著，已切到別條 thread，等了約 4 分鐘（每 20 秒試一次，共 12 次） | 每一次都被拒絕，同一個錯誤 |
+| 桌面版整個結束之後 | 第一次就成功；開的那一輪正常結束，之後在桌面版看得到這一輪 |
+
+- 握著 thread 的是桌面版那支程式，跟使用者停在哪一條 thread 上無關。
+- 被拒絕時 Switchboard 的行為就是 3-2 的失敗處理：信維持未讀、`delivered_notification` 依現況規格 2-5 判定、log 記下 Codex 回的那句話。不會掉信。
+- 桌面版開的 thread 仍然可以自己註冊、寄信、讀信。
+
+**thread 的名稱**
+
+- `thread/list` 與 `thread/read` 回傳的每條 thread 都有 `name`，沒取名的是 `null`。`thread/read` 不需要載入 thread。
+- 桌面版開的 thread 有名稱，用 `codex --remote` 從終端機開的也有；直接對 app-server 開的（Switchboard、腳本）沒有。這些名稱是使用者取的還是產品自動產生的摘要，尚未確認。如果是自動產生的，鏡像會把摘要也當成名字，OpenCode 有同樣的情況（#42）。
+- `thread/name/set` 可以從外部設定名稱。設定後，這支 app-server 的**所有**連線都收到 `thread/name/updated`（`{threadId, threadName}`），不需要訂閱那條 thread。
+- 從桌面版改名：另一支 app-server 用 `thread/read` 讀得到新名稱，但**收不到**通知（掛了 20 分鐘的連線沒有收到任何一則）。
+
+所以如果要把 Codex 的名字改成鏡像，做法會是：收到 `thread/name/updated` 就更新，另外在註冊與叫醒時各讀一次當保底；`name` 為 `null` 時用註冊時報的 `role`，與還沒命名的 Claude Code 工作階段相同。這會改掉 2-1，尚未決定要不要做。
+
+### 7. 從 `codex-bridge` 搬進來的範圍
 
 | `codex-bridge` 的部分 | 搬進來之後 |
 |---|---|

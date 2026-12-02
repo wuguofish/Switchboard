@@ -104,7 +104,7 @@
 
 - **3-4（一輪進行中又有信）定案**：不排隊，信一到就轉送，Codex 會把它插進進行中的那一輪。行為與 Claude Code 的 inbox socket 相同，不需要補任何規則。
 - **2-2（連線關閉之後）已定案**（維護者選定：連線關閉時不釋放 Codex 的列；Codex 自己呼叫 `unregister` 照常釋放；24 小時沒動靜就釋放的規則照常適用）。以下是當時的問題：MCP 連線關閉代表的是「thread 閒置 60 秒被卸載」，不是「thread 沒了」。如果照 Claude Code 的規則（連線關閉就釋放那一列），Codex 同伴每次閒置一分鐘就會失去名字。Claude Code 靠「行程還活著就把列救回來」補這一點，Codex 沒有對應的行程可以看。這是 Codex 機制造成的差異，怎麼處理由維護者決定，見規格 2-2。
-- **還沒驗的一項**：從 Codex 桌面版開的 thread。桌面版自己帶一支 app-server，跟 Switchboard 連的那一支不是同一個行程；同一條 thread 被兩支 app-server 載入時的行為，要請維護者從桌面版開一條 thread 來驗。
+- **從 Codex 桌面版開的 thread（後來補驗）**：桌面版開著時，另一支 app-server 接不起它開過的 thread（`already has an active writer`），切到別條 thread 也一樣；桌面版結束後就接得起來。細節在規格第 6 節。
 
 - [x] **步驟 8：規格 2-2 定案並補上，連同本節一起 commit**
 
