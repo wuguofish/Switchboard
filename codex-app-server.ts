@@ -46,8 +46,9 @@ export interface CodexAppServer {
  * reach a socket on C: (seen with Bun 1.4.5; none of eight spellings of the
  * address got through). The path is resolved inside the constructor, so the
  * current directory is moved to that drive's root for the constructor call
- * only. There is no await between the two chdir calls: nothing else in this
- * process can run and see the changed directory.
+ * only. There is no await between the two chdir calls, and the daemon runs
+ * on one thread, so nothing else in this process can see the changed
+ * directory. Revisit this if the daemon ever starts Workers.
  */
 export function openWebSocket(url: string): WebSocket {
   const drive = /^ws\+unix:\/\/([A-Za-z]:)\//.exec(url)?.[1]
