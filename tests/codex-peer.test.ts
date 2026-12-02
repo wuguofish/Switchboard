@@ -1,0 +1,313 @@
+/**
+ * A Codex thread as a Switchboard peer: it registers and talks with the same
+ * MCP tools as a Claude Code session, and mail for it is forwarded through
+ * the Codex app-server (docs/specs/2026-12-02-codex-adapter.zh-TW.md).
+ */
+import { test, expect, beforeEach, afterEach } from 'bun:test'
+import { mkdtempSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { startServer } from '../server'
+import type { ServerHandle } from '../server'
+import { startFakeCodexAppServer, waitFor, type FakeCodexAppServer } from './fake-codex-app-server'
+
+const PORT = 19877
+const FAKE_PORT = 19913
+const BASE = `http://127.0.0.1:${PORT}`
+
+let handle: ServerHandle
+let fake: FakeCodexAppServer
+
+async function startWith(codexWsUrl: string | undefined): Promise<void> {
+  handle = await startServer({
+    port: PORT,
+    dbPath: ':memory:',
+    sessionsDir: mkdtempSync(join(tmpdir(), 'sb-codex-sessions-')),
+    codexWsUrl,
+  })
+}
+
+beforeEach(async () => {
+  fake = startFakeCodexAppServer(FAKE_PORT)
+  await startWith(fake.url)
+})
+
+afterEach(async () => {
+  await handle.stop()
+  fake.stop()
+})
+
+type TestClient = Client & { close(): Promise<void> }
+
+async function makeClient(name: string): Promise<TestClient> {
+  const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`))
+  const client = new Client({ name, version: '0.1.0' }, { capabilities: {} })
+  await client.connect(transport)
+  const origClose = client.close.bind(client)
+  ;(client as any).close = async () => {
+    await transport.terminateSession?.().catch(() => {})
+    await origClose()
+  }
+  return client as TestClient
+}
+
+async function call(client: Client, name: string, args: Record<string, unknown> = {}): Promise<any> {
+  const result = await client.callTool({ name, arguments: args })
+  return JSON.parse((result.content as any[])[0].text)
+}
+
+async function postJson(path: string, body: unknown): Promise<Response> {
+  return fetch(BASE + path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+/** A Codex thread's own MCP connection, registered under `alias`. */
+async function codexPeer(alias: string, threadId: string): Promise<TestClient> {
+  const client = await makeClient(`codex-${alias}`)
+  await call(client, 'register', { role: alias, client_kind: 'codex', client_session_id: threadId })
+  return client
+}
+
+async function claudePeer(alias: string): Promise<TestClient> {
+  const client = await makeClient(`claude-${alias}`)
+  await call(client, 'register', { role: alias })
+  return client
+}
+
+const turnTexts = () =>
+  fake.requests.filter((request) => request.method === 'turn/start').map((request) => request.params.input[0].text as string)
+
+// --- registering ---
+
+test('register creates a codex row when the identity is new', async () => {
+  const codex = await makeClient('codex-new')
+
+  const registered = await call(codex, 'register', {
+    role: 'codex-one',
+    client_kind: 'codex',
+    client_session_id: 'thread-one',
+  })
+
+  expect(registered.alias).toBe('codex-one')
+  const listed = (await call(codex, 'list_sessions')).find((session: any) => session.alias === 'codex-one')
+  expect(listed.client_kind).toBe('codex')
+  await codex.close()
+})
+
+test('register needs a role to create a codex row', async () => {
+  const codex = await makeClient('codex-no-role')
+
+  await expect(
+    codex.callTool({ name: 'register', arguments: { client_kind: 'codex', client_session_id: 'thread-no-role' } }),
+  ).rejects.toThrow(/role is required/)
+  await codex.close()
+})
+
+test('register binds a later connection of the same thread to its row', async () => {
+  const first = await codexPeer('codex-again', 'thread-again')
+  await first.close()
+  const second = await makeClient('codex-again-2')
+
+  const registered = await call(second, 'register', { client_kind: 'codex', client_session_id: 'thread-again' })
+
+  expect(registered.alias).toBe('codex-again')
+  await second.close()
+})
+
+test('register does not create rows of other kinds on this path', async () => {
+  const client = await makeClient('not-codex')
+
+  for (const client_kind of ['opencode', 'external', 'claude_code']) {
+    await expect(
+      client.callTool({ name: 'register', arguments: { role: 'x', client_kind, client_session_id: 'some-id' } }),
+    ).rejects.toThrow(/session not found for client identity/)
+  }
+  await client.close()
+})
+
+// --- the same tools as a Claude Code session ---
+
+test('a codex peer sends and reads mail with the same tools', async () => {
+  const codex = await codexPeer('codex-talker', 'thread-talker')
+  const claude = await claudePeer('claude-talker')
+  fake.missingThreads.add('thread-talker') // not woken: the mail stays for read_messages
+
+  await call(codex, 'send', { to: 'claude-talker', message: 'from codex' })
+  await call(claude, 'send', { to: 'codex-talker', message: 'from claude' })
+
+  const forClaude = (await call(claude, 'read_messages')).messages
+  expect(forClaude.map((message: any) => [message.sender_alias, message.content])).toEqual([['codex-talker', 'from codex']])
+  const forCodex = (await call(codex, 'read_messages')).messages
+  expect(forCodex.map((message: any) => [message.sender_alias, message.content])).toEqual([['claude-talker', 'from claude']])
+  await codex.close()
+  await claude.close()
+})
+
+// --- lifecycle ---
+
+test('closing the connection keeps the codex row', async () => {
+  const codex = await codexPeer('codex-idle', 'thread-idle')
+  const claude = await claudePeer('claude-idle')
+
+  await codex.close()
+
+  const sent = await call(claude, 'send', { to: 'codex-idle', message: 'still there?' })
+  expect(typeof sent.message_id).toBe('string')
+  await claude.close()
+})
+
+test('unregister releases a codex row', async () => {
+  const codex = await codexPeer('codex-leaving', 'thread-leaving')
+
+  const result = await call(codex, 'unregister')
+
+  expect(result).toEqual({ status: 'released', released_alias: 'codex-leaving' })
+  const other = await makeClient('takes-the-name')
+  expect((await call(other, 'register', { role: 'codex-leaving' })).alias).toBe('codex-leaving')
+  await codex.close()
+  await other.close()
+})
+
+test('unregister on a claimed opencode row still only unbinds', async () => {
+  await postJson('/register', {
+    alias: 'oc-owned',
+    client_kind: 'opencode',
+    client_session_id: 'oc-owned-1',
+    cwd: '/workspace',
+  })
+  const session = await makeClient('oc-claimer')
+  await call(session, 'register', { client_kind: 'opencode', client_session_id: 'oc-owned-1' })
+
+  const result = await call(session, 'unregister')
+
+  expect(result).toEqual({ status: 'unbound', released_alias: null })
+  await session.close()
+})
+
+// --- waking ---
+
+test('mail to a codex peer starts a turn carrying the mail', async () => {
+  const codex = await codexPeer('codex-woken', 'thread-woken')
+  await codex.close()
+  const claude = await claudePeer('claude-waker')
+
+  const sent = await call(claude, 'send', { to: 'codex-woken', message: 'please look at this' })
+
+  expect(sent.delivered_notification).toBe(true)
+  expect(fake.requests.map((request) => request.method).slice(0, 2)).toEqual(['thread/resume', 'turn/start'])
+  expect(fake.requests[0].params.threadId).toBe('thread-woken')
+  expect(turnTexts()).toHaveLength(1)
+  expect(turnTexts()[0]).toMatch(/^<switchboard from="claude-waker" kind="claude_code" at="[^"]+">\nplease look at this\n<\/switchboard>$/)
+  await claude.close()
+})
+
+test('mail a turn carried is marked read', async () => {
+  const codex = await codexPeer('codex-read', 'thread-read')
+  const claude = await claudePeer('claude-read')
+
+  await call(claude, 'send', { to: 'codex-read', message: 'delivered by the turn' })
+
+  expect((await call(codex, 'read_messages')).messages).toEqual([])
+  await codex.close()
+  await claude.close()
+})
+
+test('a turn that cannot start leaves the mail unread', async () => {
+  const codex = await codexPeer('codex-gone', 'thread-gone')
+  const claude = await claudePeer('claude-gone')
+  await codex.close()
+  fake.missingThreads.add('thread-gone')
+
+  const sent = await call(claude, 'send', { to: 'codex-gone', message: 'kept for later' })
+
+  expect(sent.delivered_notification).toBe(false)
+  expect(turnTexts()).toHaveLength(0)
+  const back = await makeClient('codex-gone-back')
+  await call(back, 'register', { client_kind: 'codex', client_session_id: 'thread-gone' })
+  expect((await call(back, 'read_messages')).messages.map((message: any) => message.content)).toEqual(['kept for later'])
+  await back.close()
+  await claude.close()
+})
+
+test('more mail during a turn goes into the same thread without waiting', async () => {
+  fake.autoCompleteTurns = false
+  const codex = await codexPeer('codex-busy', 'thread-busy')
+  await codex.close()
+  const claude = await claudePeer('claude-busy')
+
+  await call(claude, 'send', { to: 'codex-busy', message: 'first' })
+  await call(claude, 'send', { to: 'codex-busy', message: 'second' })
+
+  expect(turnTexts().map((text) => text.split('\n')[1])).toEqual(['first', 'second'])
+  await claude.close()
+})
+
+test('a broadcast reaches a codex peer like any other peer', async () => {
+  const awake = await codexPeer('codex-bc-awake', 'thread-bc-awake')
+  const asleep = await codexPeer('codex-bc-asleep', 'thread-bc-asleep')
+  await awake.close()
+  await asleep.close()
+  fake.missingThreads.add('thread-bc-asleep')
+  const claude = await claudePeer('claude-bc')
+
+  const result = await call(claude, 'broadcast', { message: 'to everyone' })
+
+  expect(result.recipient_count).toBe(2)
+  expect(turnTexts()).toHaveLength(1)
+  expect(turnTexts()[0]).toContain('broadcast="true"')
+  const back = await makeClient('codex-bc-back')
+  await call(back, 'register', { client_kind: 'codex', client_session_id: 'thread-bc-asleep' })
+  expect((await call(back, 'read_messages')).messages.map((message: any) => message.content)).toEqual(['to everyone'])
+  await back.close()
+  await claude.close()
+})
+
+test('a codex row with an active /poll is left to whoever is polling', async () => {
+  await postJson('/register', {
+    alias: 'codex-polled',
+    client_kind: 'codex',
+    client_session_id: 'polled-instance',
+    cwd: '/workspace',
+  })
+  const poll = fetch(`${BASE}/poll?client_kind=codex&client_session_id=polled-instance&timeout_s=2`)
+  await Bun.sleep(80)
+  const claude = await claudePeer('claude-polled')
+
+  await call(claude, 'send', { to: 'codex-polled', message: 'for the poller' })
+
+  expect((await (await poll).json()).status).toBe('unread')
+  expect(fake.requests).toEqual([])
+  await claude.close()
+})
+
+test('without a Codex app-server address nothing is forwarded', async () => {
+  await handle.stop()
+  await startWith(undefined)
+  const codex = await codexPeer('codex-plain', 'thread-plain')
+  const claude = await claudePeer('claude-plain')
+
+  const sent = await call(claude, 'send', { to: 'codex-plain', message: 'no forwarding' })
+
+  expect(typeof sent.message_id).toBe('string')
+  expect(fake.requests).toEqual([])
+  expect((await call(codex, 'read_messages')).messages.map((message: any) => message.content)).toEqual(['no forwarding'])
+  await codex.close()
+  await claude.close()
+})
+
+test('the forwarded thread is released when its turn completes', async () => {
+  const codex = await codexPeer('codex-release', 'thread-release')
+  await codex.close()
+  const claude = await claudePeer('claude-release')
+
+  await call(claude, 'send', { to: 'codex-release', message: 'one turn' })
+
+  await waitFor(() => fake.requests.some((request) => request.method === 'thread/unsubscribe'))
+  expect(fake.requests.at(-1)).toEqual({ method: 'thread/unsubscribe', params: { threadId: 'thread-release' } })
+  await claude.close()
+})

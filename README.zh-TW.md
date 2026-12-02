@@ -84,6 +84,7 @@ powershell -File start-daemon.ps1
 | `SWITCHBOARD_POLLER_STATE_DIR` | `<homedir>/.claude` | Poller state/lock 檔案目錄 |
 | `SWITCHBOARD_CLAUDE_DIR` | `<homedir>/.claude` | Claude Code 的家目錄：socket 投遞與 alias 鏡像讀 `sessions/`，啟動檢查讀 `settings.json` |
 | `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | 幫 `<peer>:<alias>` 跨機送信的本機 line-gateway |
+| `SWITCHBOARD_CODEX_WS_URL` | 未設 | Codex app-server 的 WebSocket 位址（例如 `ws://127.0.0.1:45888`）。有設才會主動叫醒 Codex 同伴 |
 
 ### 掛成服務執行（建議）
 
@@ -220,13 +221,17 @@ cc_session_id 向 switchboard 註冊：
 
 不 register 的話，session 保持匿名；`send` / `broadcast` 都到不了，Stop-hook shim 每次 turn 結束都會立即退出（沒東西可 poll）。
 
+## 接 Codex
+
+Codex 的 thread 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具。Codex 掛上 Switchboard 的 MCP 之後，thread 用 `register(role, client_kind="codex", client_session_id=<thread id>)` 註冊自己；daemon 設了 `SWITCHBOARD_CODEX_WS_URL` 的話，信到時會經 Codex app-server 在那條 thread 上開一輪，帶的內容與寫進 Claude Code inbox socket 的相同。設定步驟與給 Codex 讀的說明在 [`clients/codex/`](clients/codex/README.md)。
+
 ## MCP 工具
 
 每個工具接 JSON 參數，回應是包在 `content[0].text` text block 裡的 JSON 字串。
 
 | 工具 | 參數 | 回傳 |
 |------|------|------|
-| `register` | `role?`、`cc_session_id?`、`client_kind?`、`client_session_id?` | `{session_id, alias, anonymous}`——帶 `cc_session_id` 時，session 有名字就以 session 名字為別名；`role` 只是沒名字前的暫用名。`client_kind` 與 `client_session_id` 一起給時，認領已經用 HTTP 註冊的列 |
+| `register` | `role?`、`cc_session_id?`、`client_kind?`、`client_session_id?` | `{session_id, alias, anonymous}`——帶 `cc_session_id` 時，session 有名字就以 session 名字為別名；`role` 只是沒名字前的暫用名。`client_kind` 與 `client_session_id` 一起給時：`codex` 是 Codex thread 註冊自己（第一次要帶 `role`），其他種類是認領已經用 HTTP 註冊的列 |
 | `set_alias` | `alias` | `{old_alias, new_alias}`——有名字的 Claude Code session 會被拒絕（請改 session 名字） |
 | `send` | `to`、`message` | `{message_id, delivered_notification}` |
 | `broadcast` | `message`、`scope?` | `{broadcast_id, recipient_count, notified_count}` |
@@ -244,7 +249,7 @@ cc_session_id 向 switchboard 註冊：
 - `same_kind`——與寄件人同 `client_kind`，跨 cwd
 - `same_cwd`——與寄件人註冊的 `cwd` 相同，跨 kind；任一方 cwd 為 NULL 即不匹配
 
-`client_kind` 為 `codex` 或 `opencode` 的收件人**只有在線時才寫入訊息列**——這兩種離線的 peer 不累積任何廣播積壓；Claude Code 與 external 收件人維持離線也入列、上線再讀。`recipient_count` 與 `notified_count` 都以同一份過濾後的收件清單計算。
+`client_kind` 為 `opencode` 的收件人**只有在線時才寫入訊息列**——離線的 OpenCode peer 不累積任何廣播積壓；Claude Code 與 external 收件人維持離線也入列、上線再讀。`recipient_count` 與 `notified_count` 都以同一份過濾後的收件清單計算。
 
 ## HTTP endpoints
 
@@ -410,6 +415,7 @@ connections.ts           # in-memory ConnectionRegistry，管 push callback
 waiters.ts               # UnreadWaiterRegistry，kind-qualified，/poll 和 /monitor 共用
 retention.ts             # 定期清過期訊息 + 孤兒 session
 aliases.ts               # alias 碰撞處理 + 目標解析
+codex-app-server.ts      # Codex app-server 的用戶端：開 thread、在 thread 上開一輪
 inbox-socket.ts          # 找到 Claude Code session 的 inbox socket 並寫入
 inbox-delivery.ts        # 喚醒時帶的訊息格式
 session-names.ts         # 讀 Claude Code 的 sessions 目錄（session 名字、pid）
@@ -424,7 +430,7 @@ install-task.ps1         # 註冊 Windows 排程（舊做法）
 start-daemon.ps1         # 背景啟動 daemon
 switchboard-service.example.xml  # Windows 服務的 WinSW 設定範本
 switchboard.service.example      # Linux 的 systemd user service 範本
-clients/                 # 內附用戶端：cc-channel、opencode-plugin
+clients/                 # 內附用戶端：cc-channel、opencode-plugin、codex（只有說明）
 skills/                  # 給 Claude Code 的 switchboard-collaboration skill
 docs/                    # 現況規格、各功能的開發規格與計畫
 tests/                   # bun:test 測試集

@@ -7,13 +7,17 @@ const DB_PATH =
   process.env.SWITCHBOARD_DB ??
   `${homedir().replaceAll('\\', '/')}/.claude/switchboard.db`
 
+const CODEX_WS_URL = process.env.SWITCHBOARD_CODEX_WS_URL || undefined
+
 const handle = await startServer({
   port: PORT,
   dbPath: DB_PATH,
+  codexWsUrl: CODEX_WS_URL,
 })
 
 process.stderr.write(`switchboard: listening on http://127.0.0.1:${PORT}/mcp\n`)
 process.stderr.write(`switchboard: db at ${DB_PATH}\n`)
+process.stderr.write(`switchboard: codex wake ${CODEX_WS_URL ? `through ${CODEX_WS_URL}` : 'off (SWITCHBOARD_CODEX_WS_URL not set)'}\n`)
 
 const inbound = crossSessionInboundSetting()
 if (inbound === 'accept') {

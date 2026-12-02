@@ -22,7 +22,6 @@ Claude Code 2.1.224 起，同一台機器上 Claude Code 之間可以用原生�
 
 - Claude Code 的 SessionStart／Stop hook 與 `poller-shim.ps1` 的內部做法
 - `clients/cc-channel/`、`clients/opencode-plugin/` 兩個用戶端的內部做法
-- 另一個 repo 的 `codex-bridge`（Codex 的派工與喚醒）
 - line-gateway 的跨機簽章與通道
 - 安裝成系統服務的步驟
 
@@ -253,6 +252,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 |---|---|---|---|
 | MCP `register`，帶 `cc_session_id`，或由連線反查到是哪個 Claude Code 行程 | `claude_code` | 有 | 同一個工作階段重複註冊回到同一列 |
 | MCP `register`，沒有任何身分資訊 | `claude_code` | 沒有 | 每次都是新的一列；有帶 `role` 而名字已被佔用時拒絕 |
+| MCP `register`，帶 `client_kind: "codex"` 與 `client_session_id`（thread 編號） | `codex` | 有 | Codex 的 thread 註冊自己；列不存在時 `role` 必填 |
 | HTTP `POST /register` | 呼叫的人指定 | 有 | 給沒有 MCP 連線的同伴 |
 | `POST /external/send` 的 `from` 是沒見過的名字 | `external` | 沒有 | 只是一個寄件人名字，沒有人會讀它的信箱 |
 | 另一台機器寄來的信（由 line-gateway 呼叫 `/external/send`） | `external` | 沒有 | 名字是 `<peer>:<alias>` |
@@ -279,13 +279,16 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 
 一條 MCP 連線最多綁一列。`send`、`broadcast`、`read_messages`、`set_alias`、`set_status`、`recall` 都要先綁定。綁定有三種方式：
 
-| 方式 | 觸發 | 連線關閉或 `unregister` 時 |
-|---|---|---|
-| 註冊自己的列 | `register`，不帶 `client_kind` | 釋放這一列（`generation` 要相符） |
-| 認領已經用 HTTP 註冊好的列 | `register` 帶 `client_kind` 與 `client_session_id` | 不釋放，只解除綁定（`unregister` 回 `unbound`） |
-| 自動綁定 | 沒呼叫 `register` 就呼叫其他工具 | 釋放這一列（`generation` 要相符） |
+| 方式 | 觸發 | 連線關閉時 | `unregister` 時 |
+|---|---|---|---|
+| 註冊自己的列（Claude Code） | `register`，不帶 `client_kind` | 釋放（`generation` 要相符） | 釋放 |
+| 自動綁定（Claude Code） | 沒呼叫 `register` 就呼叫其他工具 | 釋放 | 釋放 |
+| Codex 的 thread 註冊或綁回自己的列 | `register` 帶 `client_kind: "codex"` 與 `client_session_id` | **不釋放** | 釋放 |
+| 認領已經用 HTTP 註冊好的列 | `register` 帶其他種類的 `client_kind` 與 `client_session_id` | 不釋放 | 不釋放，只解除綁定（回 `unbound`） |
 
-- 認領時那一列必須已存在而且啟用中；有帶 `role` 時必須等於那一列現有的名字。`cc_session_id` 不能跟 `client_kind`／`client_session_id` 一起給。
+- Codex 的連線關閉時不釋放，是因為 Codex 會把閒置約一分鐘的 thread 卸載、連線跟著關閉，而 Codex 沒有可以像 Claude Code 那樣「行程還在就把列救回來」的依據。
+- Codex 的列不存在或已釋放時，`register` 會建立（或重新啟用）它，這時 `role` 必填。其他種類只能認領已存在而且啟用中的列。
+- 認領或綁回時有帶 `role`，必須等於那一列現有的名字。`cc_session_id` 不能跟 `client_kind`／`client_session_id` 一起給。
 - 自動綁定的條件：反查得到連線對面是某個 Claude Code 行程，而且那個工作階段以前註冊過（已釋放也算）。從沒註冊過的工作階段不會被綁，所以要不要用 Switchboard 仍由工作階段自己決定。
 - 反查的做法：取連線在用戶端那一側的埠號，Linux 查 `/proc`，Windows 查 `netstat -ano`，得到行程編號後跟 Claude Code `sessions/` 裡記錄的行程比對。只有比對得到的才算數。
 
@@ -367,7 +370,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 | `same_kind` | `client_kind` 與寄件人相同 |
 | `same_cwd` | `cwd` 與寄件人相同；任一方的 `cwd` 為 NULL 就不算 |
 
-- 種類為 `codex` 或 `opencode` 的收件人只有在線（見 1-6）才列入；離線的不存副本。其他種類離線也會存，等上線再讀。
+- 種類為 `opencode` 的收件人只有在線（見 1-6）才列入；離線的不存副本。其他種類離線也會存，等上線再讀。
 - 每個收件人各寫一列，共用同一個 `broadcast_id`。
 - 沒有 HTTP 版本的廣播。
 
@@ -397,9 +400,9 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 1. 收件人有 MCP 連線：推一則 `notifications/switchboard/new_message`，內容只有寄件人的名字、寄件人的列、是否為廣播，不含信的內容。推送失敗時把這條連線從登記表移除。
 2. 收件人有人掛著 `/poll` 或 `/monitor`：讓那個等待立刻返回。
-3. 收件人是 `claude_code`、有 identity 與名字、而且目前沒有人為它掛著等：寫它的 inbox socket。
+3. 收件人有 identity 與名字、而且目前沒有人為它掛著等：`claude_code` 寫它的 inbox socket（3-3）；`codex` 經 Codex app-server 在它的 thread 上開一輪（3-6）。
 
-第 3 步只對 `claude_code` 做。其他種類的同伴 Switchboard 不會主動去敲。
+第 3 步只對這兩種做。其他種類的同伴 Switchboard 不會主動去敲。
 
 #### 3-2. 各種同伴實際怎麼收到信
 
@@ -410,7 +413,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 | Claude Code（Monitor 工具） | 工作階段自己用 `curl -N` 掛 `/monitor` | 同上 |
 | Claude Code（Stop hook） | `poller-shim.ps1` 掛 `/poll`，有信就結束並喚醒 | 只知道數量，要再呼叫 `read_messages` |
 | OpenCode（種類 `opencode`） | `clients/opencode-plugin` 掛 `/poll` | 外掛呼叫 `/messages/read` |
-| Codex | 另一個 repo 的 `codex-bridge/waker.py` 掛 `/poll` | waker 呼叫 `/messages/read`，再對 Codex app-server 開一輪 |
+| Codex | Switchboard 經 Codex app-server 在它的 thread 上開一輪（要設 `SWITCHBOARD_CODEX_WS_URL`） | 那一輪的輸入就是信的內容，Codex 接受後標已讀 |
 | 外部寄件人 | 不會知道 | 沒有人讀 |
 
 #### 3-3. inbox socket
@@ -465,6 +468,16 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 - `inbox` 的 JSON：`{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast}]}`。
 - 每 240 秒另外送一個不換行的空白字元，只為了不讓連線被閒置逾時切斷，不構成一行。
 - 掛著 `/monitor` 的列在 1-6 的判斷中算「有人掛著等」。
+
+#### 3-6. 經 Codex app-server 叫醒
+
+- 條件：已設定 `SWITCHBOARD_CODEX_WS_URL`；收件人種類是 `codex`，有 thread 編號（`client_session_id`）與名字；目前沒有人為它掛著 `/poll`。
+- 做法：接起那條 thread（`thread/resume`），開一輪（`turn/start`），輸入是所有未讀信，文字格式與 3-3 寫進 inbox socket 的完全相同。
+- Codex 接受這一輪之後，把這些信標成已讀。接不起 thread 或 Codex 不接受時，信維持未讀，在 log 記下 Codex 回的原因。
+- 這一輪結束時通知 Codex 釋放這條 thread（`thread/unsubscribe`），否則 Codex 會一直把它留在記憶體裡。
+- 一輪進行中又有信：照樣送出新的一輪。Codex 會把它當成新的使用者訊息插進進行中的那一輪。
+- 第一次需要時才連線；斷線後下一次需要時重連。Codex app-server 沒開不影響 Switchboard 啟動。
+- Codex 用 `send` 自己回信。Switchboard 不會把那一輪的輸出轉給任何人。
 
 ### 4. 讀信
 
@@ -547,6 +560,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 | `SWITCHBOARD_CLAUDE_DIR` | `<家目錄>/.claude` | Claude Code 的資料目錄，讀其中的 `sessions/` 與 `settings.json` |
 | `SWITCHBOARD_POLLER_STATE_DIR` | `<家目錄>/.claude` | Stop hook 的鎖檔與狀態檔 |
 | `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | 本機 line-gateway |
+| `SWITCHBOARD_CODEX_WS_URL` | 未設 | Codex app-server 的 WebSocket 位址。有設才會主動叫醒 Codex 同伴（3-6） |
 
 - 掛成系統服務時，服務帳號的家目錄不是使用者的家目錄，前三個路徑要明寫。漏了不會報錯：漏 `SWITCHBOARD_DB` 會開到空的資料庫；漏 `SWITCHBOARD_CLAUDE_DIR` 會讀不到任何 Claude Code 工作階段，叫不醒人、名字也不會同步。
 - 只綁 `127.0.0.1`。**沒有任何認證**：能連到這個埠的程式都可以用任何名字寄信、讀任何 identity 的信。
@@ -564,14 +578,12 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 |---|---|---|
 | G1 | 沒有 MCP 連線的同伴，沒有「用自己的身分寄信」的端點 | 註冊、等信、讀信都會驗 identity 與 `generation`，寄信卻只有 `/external/send`，靠 `from` 的名字找寄件人。任何程式填任何名字都會被接受，包括別人正在用的名字。OpenCode 外掛現在就是把自己的名字填進 `from` 來寄信 |
 | G2 | `/external/send` 沒帶 `from` 時用 `codex` | 特定產品的名字寫成預設值 |
-| G3 | 只有 Claude Code 會被 Switchboard 主動叫醒 | 其他產品都要自己養一支程式掛著 `/poll`：OpenCode 是外掛，Codex 是另一個 repo 的 waker。每支援一種產品就多一支要顧的程式 |
+| G3 | 只有 Claude Code 與 Codex 會被 Switchboard 主動叫醒 | 其他產品要自己養一支程式掛著 `/poll`，OpenCode 是外掛。每支援一種產品就多一支要顧的程式 |
 | G4 | `/monitor` 只認 `claude_code` | 其他種類的同伴不能用串流拿信的內容 |
 | G5 | 廣播、收回、設定狀態只有 MCP 工具 | 沒有 MCP 的同伴做不到這三件事 |
-| G6 | 廣播對 `codex`、`opencode` 的特例寫在篩選條件裡（2-4） | 「離線不存副本」不是同伴自己能設定的屬性，換一種產品想要同樣的行為就得改程式 |
+| G6 | 廣播對 `opencode` 的特例寫在篩選條件裡（2-4） | 「離線不存副本」不是同伴自己能設定的屬性，換一種產品想要同樣的行為就得改程式 |
 | G7 | `reply_to` 沒有人寫入 | 欄位與回傳都在，功能不存在 |
 | G8 | 用 `id` 寄信可以寄到已釋放的列（2-3） | 信留在沒人讀的信箱，寄件人拿到的回應看不出來 |
 | G9 | 名字鏡像在每個 HTTP 請求都讀一次 Claude Code 的 `sessions/` 目錄 | 包含每一次 `/poll` 與 `/monitor` 連線 |
 | G10 | 時區固定為台北 | fork 到別的地區時要改程式 |
-| G11 | Codex 的接法不在這個 repo | 把信變成 Codex 的一輪、從 Claude Code 對 Codex 派工，都在 `codex-bridge`。Switchboard 這邊只認得 `codex` 這個種類名稱 |
 | G12 | 廣播的 `same_cwd` 對 Claude Code 沒有作用 | MCP `register` 不收 `cwd`，Claude Code 的列 `cwd` 一律是 NULL；而廣播只有 MCP 入口。從 Claude Code 發 `same_cwd` 廣播，沒有任何人收得到 |
-| G13 | 非 Claude Code 的用戶端用 MCP `register` 會被記成 `claude_code` | `register` 沒有建立 `codex` 或 `external` 列的分支。這類用戶端要先用 HTTP `/register` 建立列，再用 MCP 認領（1-3） |

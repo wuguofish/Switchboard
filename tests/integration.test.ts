@@ -184,7 +184,7 @@ for (const testCase of [
     notifiedCount: 1,
   },
 ] as const) {
-  test(`broadcast scope=${testCase.scope} filters recipients and never queues offline codex`, async () => {
+  test(`broadcast scope=${testCase.scope} filters recipients and never queues offline opencode`, async () => {
     const senderIdentity = `scope-sender-${testCase.scope}`
     await postJson(REGISTER_URL, {
       alias: `scope-sender-${testCase.scope}`,
@@ -205,13 +205,13 @@ for (const testCase of [
     const offlineCodexId = `offline-codex-${testCase.scope}`
     await postJson(REGISTER_URL, {
       alias: onlineCodexId,
-      client_kind: 'codex',
+      client_kind: 'opencode',
       client_session_id: onlineCodexId,
       cwd: '/workspace/shared',
     })
     await postJson(REGISTER_URL, {
       alias: offlineCodexId,
-      client_kind: 'codex',
+      client_kind: 'opencode',
       client_session_id: offlineCodexId,
       cwd: '/workspace/shared',
     })
@@ -223,7 +223,7 @@ for (const testCase of [
     })
 
     const onlinePoll = fetch(
-      `${POLL_URL}?client_kind=codex&client_session_id=${onlineCodexId}&timeout_s=1`,
+      `${POLL_URL}?client_kind=opencode&client_session_id=${onlineCodexId}&timeout_s=1`,
     )
     await new Promise((resolve) => setTimeout(resolve, 80))
 
@@ -242,10 +242,10 @@ for (const testCase of [
       testCase.onlineCodexDelivered ? 'unread' : 'timeout',
     )
 
-    // An offline codex peer must not receive a mailbox row. Polling only after
+    // An offline opencode peer must not receive a mailbox row. Polling only after
     // the broadcast makes it online too late and must still return timeout.
     const offlinePoll = await fetch(
-      `${POLL_URL}?client_kind=codex&client_session_id=${offlineCodexId}&timeout_s=1`,
+      `${POLL_URL}?client_kind=opencode&client_session_id=${offlineCodexId}&timeout_s=1`,
     )
     expect((await offlinePoll.json()).status).toBe('timeout')
 
@@ -686,7 +686,7 @@ test('claimed peer sends with peer alias and receives through the claimed MCP tr
 test('closing or unregistering a claimed peer MCP transport keeps the plugin-owned peer row active', async () => {
   const peer = await (await postJson(REGISTER_URL, {
     alias: 'claim-lifecycle-peer',
-    client_kind: 'codex',
+    client_kind: 'opencode',
     client_session_id: 'claim-lifecycle-session',
     cwd: '/workspace/codex',
   })).json()
@@ -695,7 +695,7 @@ test('closing or unregistering a claimed peer MCP transport keeps the plugin-own
   await closer.callTool({
     name: 'register',
     arguments: {
-      client_kind: 'codex',
+      client_kind: 'opencode',
       client_session_id: 'claim-lifecycle-session',
     },
   })
@@ -703,7 +703,7 @@ test('closing or unregistering a claimed peer MCP transport keeps the plugin-own
   await new Promise((r) => setTimeout(r, 50))
 
   const stillReadable = await postJson(MESSAGE_READ_URL, {
-    client_kind: 'codex',
+    client_kind: 'opencode',
     client_session_id: 'claim-lifecycle-session',
     generation: peer.generation,
   })
@@ -713,7 +713,7 @@ test('closing or unregistering a claimed peer MCP transport keeps the plugin-own
   await unregistering.callTool({
     name: 'register',
     arguments: {
-      client_kind: 'codex',
+      client_kind: 'opencode',
       client_session_id: 'claim-lifecycle-session',
     },
   })
@@ -724,7 +724,7 @@ test('closing or unregistering a claimed peer MCP transport keeps the plugin-own
   expect(unregistered).toEqual({ status: 'unbound', released_alias: null })
 
   const releaseResp = await postJson(UNREGISTER_URL, {
-    client_kind: 'codex',
+    client_kind: 'opencode',
     client_session_id: 'claim-lifecycle-session',
     generation: peer.generation,
   })
