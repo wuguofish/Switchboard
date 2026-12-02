@@ -28,6 +28,7 @@ type Doorbell = {
 
 type MailMessage = {
   sender_alias: string | null
+  sender_kind?: string
   created_at: string
   content: string
   is_broadcast: boolean
@@ -63,15 +64,12 @@ function readableTime(taipeiIso: string): string {
   return `${year}-${month}-${day}(${weekday})T${time}${offset}`
 }
 
-/**
- * The text of the turn, in the shape Switchboard's inboxDeliveryText() gives
- * a woken session. /messages/read does not say what kind of client the
- * sender is, so the `kind` attribute is left out.
- */
+/** The same tag Switchboard itself writes when it starts the turn (inbox-delivery.ts). */
 function deliveryText(messages: MailMessage[]): string {
   return messages.map((message) => {
     const attrs = [
       `from="${attr(message.sender_alias ?? "unknown")}"`,
+      `kind="${attr(message.sender_kind ?? "unknown")}"`,
       `at="${attr(readableTime(message.created_at))}"`,
     ]
     if (message.is_broadcast) attrs.push('broadcast="true"')

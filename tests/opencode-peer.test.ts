@@ -151,10 +151,18 @@ test('register without a role or a title leaves the session anonymous', async ()
 test('other tools need a registered row', async () => {
   const server = await makeClient('opencode-server')
 
-  for (const tool of ['send', 'read_messages', 'list_sessions', 'set_status', 'unregister']) {
+  for (const tool of ['send', 'read_messages', 'set_status']) {
     await expect(rejectedAsSession(server, 'ses-unknown', tool, { to: 'x', message: 'y', text: 'z' }))
       .rejects.toThrow(/not registered/)
   }
+  await server.close()
+})
+
+test('an unregistered session can still list sessions and unregister', async () => {
+  const server = await makeClient('opencode-server')
+
+  expect(Array.isArray(await asSession(server, 'ses-unknown', 'list_sessions', {}))).toBe(true)
+  expect((await asSession(server, 'ses-unknown', 'unregister', {})).status).toBe('already_offline')
   await server.close()
 })
 

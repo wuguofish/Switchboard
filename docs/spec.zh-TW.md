@@ -548,7 +548,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 - 回傳目前所有未讀信，同時全部標成已讀。再呼叫一次只會拿到之後新到的信。
 - 已經由 inbox socket 或 `/monitor` 交付的信在交付時就標成已讀，不會再出現在這裡。
-- 每封信的欄位：`id`、`sender_id`、`sender_alias`、`reply_to`、`content`、`created_at`（台北時間）、`is_broadcast`。
+- 每封信的欄位：`id`、`sender_id`、`sender_alias`、`sender_kind`、`reply_to`、`content`、`created_at`（台北時間）、`is_broadcast`。
 - `sender_alias` 是讀信當下寄件人列上的名字。寄件人改過名時是新名字，已釋放時是 NULL。
 
 #### 4-3. 失敗處理

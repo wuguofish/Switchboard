@@ -108,7 +108,7 @@ flowchart TD
 - 任何工具的參數帶著 `client_kind="opencode"` 與非空的 `client_session_id` 時，daemon 用這一對決定是哪一列。這條 MCP 連線不綁定任何列。
 - 只有 `opencode` 走這條規則。參數帶著其他種類時，`register` 以外的工具照現況忽略它。
 - 這條連線已經綁定某一列時（Claude Code 或 Codex 的連線），參數裡的 `opencode` 身分不採用，回工具錯誤。模型自己亂填不會讓它變成別人。
-- `register` 以外的工具：那一列不存在或已釋放時回工具錯誤，訊息請 session 先呼叫 `register`。
+- `register` 以外的工具：那一列不存在或已釋放時回工具錯誤，訊息請 session 先呼叫 `register`。`list_sessions` 與 `unregister` 例外，沒註冊也能呼叫，與 Claude Code 相同。
 - 一條連線出現過 `opencode` 身分之後，沒帶身分的呼叫一律回工具錯誤，訊息說明外掛沒有帶上身分。不退回以連線認人，避免掛錯名字。
 - 帶身分的呼叫成功時更新那一列的 `last_activity` 與 `last_seen_at`。
 - 身分欄位只用來認人，不傳給工具本身的邏輯（`register` 除外）。
@@ -198,7 +198,7 @@ flowchart TD
 - TUI 外掛用一般的 `/poll` 等信，不帶 `owner_token`，不經 `/register`。
 - daemon 叫醒前本來就檢查有沒有人替這一列掛著 `/poll`，有就不叫（Claude Code、Codex 都是這條）。TUI 掛著 `/poll`，daemon 就不會對 OpenCode server 開一輪。
 - 兩次 `/poll` 之間的空檔：等待登記表（`waiters`）多記一條與種類無關的規則，「15 秒內掛過 `/poll` 視同還在等」。只在記憶體。
-- `/poll` 的回應多帶 `generation`，TUI 外掛用它呼叫 `/messages/read`。
+- `/poll` 回有未讀信時多帶 `generation`，TUI 外掛用它呼叫 `/messages/read`。`/messages/read` 與 `read_messages` 每封信多回 `sender_kind`，TUI 才組得出與 Switchboard 相同的標籤。
 - TUI 切到別的 session 或結束時不用通知 daemon：15 秒後這一列回到由 server 叫醒。
 - 這一版不處理：兩個畫面開著同一個 session（兩邊都會等到信，先讀到的那個開一輪，另一個讀到空的就不動作）；daemon 剛重啟、TUI 還沒重新連上的那幾秒。
 

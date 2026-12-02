@@ -408,6 +408,7 @@ export async function startServer(opts: {
         id: message.id,
         sender_id: message.sender_id,
         sender_alias: sender?.alias ?? null,
+        sender_kind: sender?.client_kind ?? 'unknown',
         reply_to: message.reply_to,
         content: message.content,
         created_at: toTaipeiISOString(message.created_at),
@@ -1057,6 +1058,8 @@ export async function startServer(opts: {
     async function callToolForOpencode(name: string, args: Record<string, unknown>, sessionId: string): Promise<ToolResult> {
       if (name === 'register') return registerOpencode(sessionId, args)
       const row = findSessionByClientSessionId(db, 'opencode', sessionId)
+      // Looking at who is around and leaving need no row, as for an unregistered Claude Code session.
+      if (!row && (name === 'list_sessions' || name === 'unregister')) return callTool(name, args, null)
       if (!row) throw new Error(OPENCODE_NOT_REGISTERED)
       const result = name === 'unregister' ? unregisterOpencode(row) : await callTool(name, args, row.id)
       updateLastActivity(db, row.id)

@@ -2143,6 +2143,7 @@ test('HTTP message read returns unread messages and clears subsequent poll state
       id: sent.message_id,
       sender_id: expect.any(String),
       sender_alias: 'http-read-sender',
+      sender_kind: 'claude_code',
       reply_to: null,
       content: 'read me over HTTP',
       created_at: expect.stringMatching(/\+08:00$/),
