@@ -28,7 +28,7 @@ Claude Code 要從零開一條新的 Codex thread 時，呼叫新增的 `start_c
 | 每一輪結束要釋放 thread | Codex 載入一條 thread 就會啟動一整組輔助行程，不釋放就一直佔著記憶體 | 3-3 |
 | 註冊時要自己帶 thread 編號 | Claude Code 的身分可以從連線反查行程得到；Codex 的連線來自 app-server，反查不到是哪一條 thread | 2-1。有沒有辦法免掉，待討論 |
 | 名字要自己取 | Claude Code 的名字鏡像自它的 `sessions/` 目錄；Codex 沒有對應的檔案，但 app-server 問得到 thread 的名稱（見「實作後的實測」） | 2-1，等同還沒命名的 Claude Code 工作階段。要不要改成鏡像，待決定 |
-| Codex 桌面版開著時，它開過的 thread 叫不醒 | 一條 thread 同時只能由一支 app-server 握著寫入權；桌面版自己帶一支 app-server，不是 Switchboard 連的那一支 | 信維持未讀（3-2 的失敗處理）。怎麼處理，待討論 |
+| Codex 桌面版開著時，它開過的 thread 叫不醒 | 一條 thread 同時只能由一支 app-server 握著寫入權；桌面版自己帶一支 app-server，不是 Switchboard 連的那一支 | 信維持未讀（3-2 的失敗處理）。使用者要自己開 thread 時可以改用 `codex --remote`（第 6 節），那樣開的沒有這個限制。桌面版本身要不要另外處理，待決定 |
 | 連線關閉時不釋放那一列 | Claude Code 的連線關閉後靠「行程還在」把列救回來；Codex 的 thread 閒置 60 秒就被卸載，沒有行程可以看 | 2-2。自己呼叫 `unregister` 仍然會釋放，與 Claude Code 相同 |
 | 從零開一條 thread 要靠 Switchboard | Claude Code 的工作階段由使用者或它自己的指令開；Codex 的 thread 要對 app-server 下指令才開得出來 | 第 4 節 |
 
@@ -232,6 +232,18 @@ flowchart
 - 握著 thread 的是桌面版那支程式，跟使用者停在哪一條 thread 上無關。
 - 被拒絕時 Switchboard 的行為就是 3-2 的失敗處理：信維持未讀、`delivered_notification` 依現況規格 2-5 判定、log 記下 Codex 回的那句話。不會掉信。
 - 桌面版開的 thread 仍然可以自己註冊、寄信、讀信。
+
+**用 `codex --remote` 從終端機開的 thread**
+
+`codex --remote ws://127.0.0.1:45888` 把終端機的畫面接到 Switchboard 連的同一支 app-server，thread 就跑在那一支裡。
+
+| 情況 | 結果 |
+|---|---|
+| 畫面開著時，另一條連線接起那條 thread 並開一輪 | 第一次就成功，沒有 `active writer` 的問題；thread 在 app-server 裡的狀態是已載入、閒置 |
+| 那一輪的輸入與回覆 | 即時出現在使用者的終端機畫面上，不需要任何操作 |
+
+- 所以使用者想自己開一條 thread、又要它隨時叫得醒，用 `--remote` 開，不要用桌面版。這不需要 Switchboard 做任何事。
+- 直接執行 `codex`（不帶 `--remote`）的情況沒有測。那樣開的畫面自己就是一支行程，推測與桌面版相同。
 
 **thread 的名稱**
 

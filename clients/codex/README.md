@@ -51,6 +51,18 @@ start_codex_thread(message="請向 switchboard 註冊成 <名字>，然後…", 
 
 它開一條新的 thread、把 `message` 當第一輪送進去，Codex 一接受就回傳 `{thread_id}`。新的 thread 還沒註冊，所以要它用什麼名字寫在 `message` 裡；它註冊之後用 `send` 回信，之後找它也是用 `send`。
 
+## 自己開一條叫得醒的 thread
+
+用終端機開，並把畫面接到 daemon 連的那一支 app-server：
+
+```bash
+codex --remote ws://127.0.0.1:45888
+```
+
+這樣開的 thread 跑在同一支 app-server 裡，daemon 叫得醒它，別人寄來的信和它的回覆也會即時出現在你的畫面上。接回既有的 thread 用 `codex --remote ws://127.0.0.1:45888 resume <編號或名稱>`。
+
+從 Codex 桌面版開的 thread 做不到這一點，見下面「行為」。
+
 ## 行為
 
 - **名字**：Codex 自己用 `role` 取，沒有預設值。改名用 `set_alias`。
