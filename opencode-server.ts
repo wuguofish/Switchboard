@@ -1,18 +1,12 @@
 /**
- * The two things the daemon asks of OpenCode: a session's title (its
- * Switchboard name) and a turn carrying mail. Same role as
- * codex-app-server.ts for Codex.
- *
- * OpenCode 2.x: connectOpencodeService talks to the background service whose
- * address and password sit in its service.json. OpenCode 1.x:
- * connectOpencodeServer talks to a headless server without a password.
+ * The two things the daemon asks of the OpenCode background service: a
+ * session's title (its Switchboard name) and a turn carrying mail. Same role
+ * as codex-app-server.ts for Codex.
  */
 import { readFile } from 'fs/promises'
 
 const TITLE_TIMEOUT_MS = 3_000
 const TURN_TIMEOUT_MS = 10_000
-/** OpenCode 1.x titles a session it has not named yet `New session - <ISO time>`. */
-const DEFAULT_TITLE_PREFIX = 'New session - '
 /** The user name of the background service's HTTP Basic authentication. */
 const SERVICE_USER = 'opencode'
 
@@ -26,11 +20,10 @@ export interface OpencodeServer {
 /** A failure whose message is safe to log: no password, header or response body in it. */
 export class OpencodeServiceError extends Error {}
 
-/** The Switchboard name a session title gives, or null when the title does not count as a name. */
+/** The Switchboard name a session title gives; null for a session without a title or with a blank one. */
 export function opencodeTitleAsName(title: string | null): string | null {
   const name = title?.trim() ?? ''
-  if (name === '' || name.startsWith(DEFAULT_TITLE_PREFIX)) return null
-  return name
+  return name === '' ? null : name
 }
 
 interface ServiceAccess {
@@ -44,7 +37,7 @@ export interface OpencodeServiceTimeouts {
 }
 
 /**
- * The OpenCode 2.x background service. service.json is read on every
+ * The background service of OpenCode 2.x. service.json is read on every
  * request, so a service restarted on another port or with another password
  * is followed without restarting the daemon.
  */
@@ -128,37 +121,6 @@ export function connectOpencodeService(serviceFile: string, timeouts: OpencodeSe
       }, turnTimeoutMs)
       if (!response.ok) throw await refusal(origin, sessionId, response)
       await response.body?.cancel()
-    },
-  }
-}
-
-/** The OpenCode 1.x headless server: no password, the pre-/api paths. */
-export function connectOpencodeServer(baseUrl: string): OpencodeServer {
-  const origin = baseUrl.replace(/\/+$/, '')
-  const sessionUrl = (sessionId: string) => `${origin}/session/${encodeURIComponent(sessionId)}`
-
-  return {
-    async sessionTitle(sessionId) {
-      try {
-        const response = await fetch(sessionUrl(sessionId), { signal: AbortSignal.timeout(TITLE_TIMEOUT_MS) })
-        if (!response.ok) return null
-        const session = await response.json() as { title?: unknown }
-        return typeof session.title === 'string' ? session.title : null
-      } catch {
-        return null
-      }
-    },
-
-    async queueTurn(sessionId, text) {
-      const response = await fetch(`${sessionUrl(sessionId)}/prompt_async`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ parts: [{ type: 'text', text }] }),
-        signal: AbortSignal.timeout(TURN_TIMEOUT_MS),
-      })
-      if (!response.ok) {
-        throw new Error(`OpenCode answered ${response.status}: ${(await response.text().catch(() => '')).slice(0, 200)}`)
-      }
     },
   }
 }
