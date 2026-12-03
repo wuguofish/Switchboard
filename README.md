@@ -232,7 +232,7 @@ A Codex thread is a peer like a Claude Code session and uses the same MCP tools.
 
 ## Wire up OpenCode
 
-An OpenCode (2.x) session is a peer like a Claude Code session and uses the same MCP tools; no plugin is needed. All sessions of one OpenCode service share a single MCP connection, and OpenCode names the calling session in every tool call's `_meta["ai.opencode/sessionID"]`; the daemon acts for that session and never binds the connection. A session registers itself with `register()`, its alias follows its title, and with `SWITCHBOARD_OPENCODE_SERVICE_FILE` set, mail for it is queued as a turn through the OpenCode background service (`POST /api/session/{id}/prompt`, `delivery: "queue"`) with the same payload a Claude Code inbox socket receives. Setup, the text to give OpenCode and the upgrade from 1.x are in [`clients/opencode-plugin/`](clients/opencode-plugin/README.md) (zh-TW).
+An OpenCode (2.x) session is a peer like a Claude Code session and uses the same MCP tools; no plugin is needed. All sessions of one OpenCode service share a single MCP connection, and OpenCode names the calling session in every tool call's `_meta["ai.opencode/sessionID"]`; the daemon acts for that session and never binds the connection. A session registers itself with `register()`, its alias follows its title, and with `SWITCHBOARD_OPENCODE_SERVICE_FILE` set, mail for it is queued as a turn through the OpenCode background service (`POST /api/session/{id}/prompt`, `delivery: "queue"`) with the same payload a Claude Code inbox socket receives. Setup, the text to give OpenCode and the upgrade from 1.x are in [`clients/opencode/`](clients/opencode/README.md) (zh-TW).
 
 ## MCP tools
 
@@ -399,7 +399,7 @@ consume the inbox without touching SQLite or retriggering on already-read mail.
 
 ## Bundled clients
 
-- **`clients/opencode-plugin/`** — instructions only: OpenCode 2.x needs no
+- **`clients/opencode/`** — instructions only: OpenCode 2.x needs no
   plugin. Sessions register themselves with the MCP tools, their names follow
   their titles, and the daemon wakes them through the OpenCode background
   service (`SWITCHBOARD_OPENCODE_SERVICE_FILE`). See its README (zh-TW).
@@ -461,7 +461,7 @@ install-task.ps1         # registers the Windows scheduled task (legacy)
 start-daemon.ps1         # launches the daemon detached in the background
 switchboard-service.example.xml  # WinSW template for the Windows service
 switchboard.service.example      # systemd user-service template for Linux
-clients/                 # bundled clients: cc-channel, opencode-plugin and codex (instructions only)
+clients/                 # bundled clients: cc-channel, opencode and codex (instructions only)
 skills/                  # switchboard-collaboration skill for Claude Code
 docs/                    # spec of current behaviour (zh-TW), feature specs, plans
 tests/                   # bun:test suites

@@ -228,7 +228,7 @@ Codex 的 thread 是跟 Claude Code session 一樣的同伴，用同一套 MCP �
 
 ## 接 OpenCode
 
-OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具，不需要外掛。同一支 OpenCode 背景服務的 session 共用一條 MCP 連線，OpenCode 在每次工具呼叫的 `_meta["ai.opencode/sessionID"]` 帶上是哪個 session，daemon 依此決定是誰在呼叫，連線本身不綁定。session 用 `register()` 註冊自己，名字跟著標題；daemon 設了 `SWITCHBOARD_OPENCODE_SERVICE_FILE` 的話，信到時經背景服務（`POST /api/session/{id}/prompt`，`delivery: "queue"`）在那個 session 上開一輪，帶的內容與寫進 Claude Code inbox socket 的相同。設定、給 OpenCode 讀的說明與從 1.x 升級的步驟在 [`clients/opencode-plugin/`](clients/opencode-plugin/README.md)。
+OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具，不需要外掛。同一支 OpenCode 背景服務的 session 共用一條 MCP 連線，OpenCode 在每次工具呼叫的 `_meta["ai.opencode/sessionID"]` 帶上是哪個 session，daemon 依此決定是誰在呼叫，連線本身不綁定。session 用 `register()` 註冊自己，名字跟著標題；daemon 設了 `SWITCHBOARD_OPENCODE_SERVICE_FILE` 的話，信到時經背景服務（`POST /api/session/{id}/prompt`，`delivery: "queue"`）在那個 session 上開一輪，帶的內容與寫進 Claude Code inbox socket 的相同。設定、給 OpenCode 讀的說明與從 1.x 升級的步驟在 [`clients/opencode/`](clients/opencode/README.md)。
 
 ## MCP 工具
 
@@ -380,7 +380,7 @@ generation/identity 驗證身分、讀取並標記自己未讀訊息的途徑。
 
 ## 內附 clients
 
-- **`clients/opencode-plugin/`** —— 只有說明：OpenCode 2.x 不需要外掛。session 自己用 MCP
+- **`clients/opencode/`** —— 只有說明：OpenCode 2.x 不需要外掛。session 自己用 MCP
   工具註冊，名字跟著標題，信到時 daemon 經 OpenCode 背景服務叫醒它
   （`SWITCHBOARD_OPENCODE_SERVICE_FILE`）。安裝與升級見該目錄的 README。
 
@@ -437,7 +437,7 @@ install-task.ps1         # 註冊 Windows 排程（舊做法）
 start-daemon.ps1         # 背景啟動 daemon
 switchboard-service.example.xml  # Windows 服務的 WinSW 設定範本
 switchboard.service.example      # Linux 的 systemd user service 範本
-clients/                 # 內附用戶端：cc-channel；opencode-plugin、codex 只有說明
+clients/                 # 內附用戶端：cc-channel；opencode、codex 只有說明
 skills/                  # 給 Claude Code 的 switchboard-collaboration skill
 docs/                    # 現況規格、各功能的開發規格與計畫
 tests/                   # bun:test 測試集
