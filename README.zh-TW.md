@@ -85,6 +85,7 @@ powershell -File start-daemon.ps1
 | `SWITCHBOARD_CLAUDE_DIR` | `<homedir>/.claude` | Claude Code 的家目錄：socket 投遞與 alias 鏡像讀 `sessions/`，啟動檢查讀 `settings.json` |
 | `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | 幫 `<peer>:<alias>` 跨機送信的本機 line-gateway |
 | `SWITCHBOARD_CODEX_WS_URL` | 未設 | Codex app-server 的 WebSocket 位址（例如 `ws://127.0.0.1:45888`）。有設才會主動叫醒 Codex 同伴 |
+| `SWITCHBOARD_OPENCODE_SERVICE_FILE` | 未設 | OpenCode 2.x 背景服務的 `service.json` 路徑（通常是 `~/.local/state/opencode/service.json`）。有設才會主動叫醒 OpenCode 同伴，名字也才會跟著 session 標題；網址與密碼每次用到才讀 |
 | `SWITCHBOARD_OPENCODE_URL` | 未設 | headless OpenCode server 的位址（例如 `http://127.0.0.1:4747`）。有設才會主動叫醒 OpenCode 同伴，名字也才會跟著 session 標題 |
 
 ### 掛成服務執行（建議）

@@ -84,6 +84,7 @@ Environment variables (all optional):
 | `SWITCHBOARD_POLLER_STATE_DIR` | `<homedir>/.claude` | Directory for poller state/lock files |
 | `SWITCHBOARD_CLAUDE_DIR` | `<homedir>/.claude` | Claude Code's home: socket delivery and alias mirroring read `sessions/`, the startup check reads `settings.json` |
 | `SWITCHBOARD_CODEX_WS_URL` | unset | WebSocket address of the Codex app-server (e.g. `ws://127.0.0.1:45888`). Codex peers are woken only when it is set |
+| `SWITCHBOARD_OPENCODE_SERVICE_FILE` | unset | Path of the OpenCode 2.x background service's `service.json` (usually `~/.local/state/opencode/service.json`). OpenCode peers are woken, and named after their session titles, only when it is set; the address and password are read from it each time |
 | `SWITCHBOARD_OPENCODE_URL` | unset | Address of the headless OpenCode server (e.g. `http://127.0.0.1:4747`). OpenCode peers are woken, and named after their session titles, only when it is set |
 | `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | Local line-gateway that carries `<peer>:<alias>` sends to another machine |
 

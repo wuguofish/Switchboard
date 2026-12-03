@@ -30,7 +30,7 @@ import { inboxDeliveryLine, inboxDeliveryText, type InboxDelivery } from './inbo
 import { isProcessAlive, readSessionRecords, sessionNameFor } from './session-names'
 import { peerPidForClientPort } from './peer-pid'
 import { connectCodexAppServer, type CodexAppServer } from './codex-app-server'
-import { connectOpencodeServer, opencodeTitleAsName, type OpencodeServer } from './opencode-server'
+import { connectOpencodeServer, connectOpencodeService, opencodeTitleAsName, type OpencodeServer } from './opencode-server'
 import { defaultSessionsDir } from './inbox-socket'
 import type { BroadcastScope, ClientKind, SessionRow } from './types'
 import { isSessionOnline } from './online'
@@ -57,9 +57,12 @@ const POLL_GRACE_MS = 15_000
 /** Least time between two title lookups for one OpenCode session. */
 const OPENCODE_MIRROR_INTERVAL_MS = 5_000
 
+/** Where OpenCode 2.x names the calling session in every tools/call. */
+const OPENCODE_SESSION_META_KEY = 'ai.opencode/sessionID'
+
 const OPENCODE_IDENTITY_MISSING =
-  'this connection has carried OpenCode sessions, so every call must name its session ' +
-  '(client_kind="opencode", client_session_id); this one did not. Check that the Switchboard OpenCode plugin is installed'
+  'this connection has carried OpenCode sessions, so every call must name its session; this one did not. ' +
+  `OpenCode 2.x names it in _meta["${OPENCODE_SESSION_META_KEY}"]; OpenCode 1.x needs the Switchboard OpenCode plugin`
 const OPENCODE_IDENTITY_ON_BOUND_CONNECTION =
   'this connection is registered as a session of its own and cannot act for an OpenCode session'
 const OPENCODE_NOT_REGISTERED = 'this OpenCode session is not registered; call register first'
@@ -70,7 +73,13 @@ function textResult(body: unknown): ToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(body) }] }
 }
 
-/** The OpenCode session a tool call names, or null when it names none. */
+/** The OpenCode session OpenCode 2.x names in a tool call's _meta, or null when it names none. */
+function opencodeSessionIdInMeta(meta: unknown): string | null {
+  const sessionId = (meta as Record<string, unknown> | undefined)?.[OPENCODE_SESSION_META_KEY]
+  return typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId.trim() : null
+}
+
+/** The OpenCode session the 1.x plugin names in a tool call's arguments, or null when it names none. */
 function opencodeSessionIdIn(args: Record<string, unknown>): string | null {
   if (args.client_kind !== 'opencode') return null
   const sessionId = args.client_session_id
@@ -233,10 +242,12 @@ export async function startServer(opts: {
    */
   pollGraceMs?: number
   /**
-   * Origin of the headless OpenCode server. With it, mail for an opencode
-   * peer is queued as a turn on its session and opencode rows take their
-   * session titles as names.
+   * Path of the OpenCode 2.x background service's service.json. With it, mail
+   * for an opencode peer is queued as a turn on its session and opencode rows
+   * take their session titles as names. Wins over opencodeUrl.
    */
+  opencodeServiceFile?: string
+  /** Origin of an OpenCode 1.x headless server; the same as opencodeServiceFile for 1.x. */
   opencodeUrl?: string
   /** Least time between two title lookups for one OpenCode session. Tests shorten it. */
   opencodeMirrorIntervalMs?: number
@@ -254,7 +265,9 @@ export async function startServer(opts: {
         },
       })
     : null
-  const opencode: OpencodeServer | null = opts.opencodeUrl ? connectOpencodeServer(opts.opencodeUrl) : null
+  const opencode: OpencodeServer | null = opts.opencodeServiceFile
+    ? connectOpencodeService(opts.opencodeServiceFile)
+    : opts.opencodeUrl ? connectOpencodeServer(opts.opencodeUrl) : null
   const opencodeMirrorIntervalMs = opts.opencodeMirrorIntervalMs ?? OPENCODE_MIRROR_INTERVAL_MS
 
   /**
@@ -293,11 +306,25 @@ export async function startServer(opts: {
   /** OpenCode session id → when its title was last asked for. */
   const opencodeTitleCheckedAt = new Map<string, number>()
 
+  /** The last title lookup failure logged; the same failure in a row is logged once. */
+  let lastTitleFailure: string | null = null
+
   /** The name the session's title gives right now; null without a reachable server or a real title. */
   async function opencodeSessionName(sessionId: string): Promise<string | null> {
     if (!opencode) return null
     opencodeTitleCheckedAt.set(sessionId, Date.now())
-    return opencodeTitleAsName(await opencode.sessionTitle(sessionId))
+    try {
+      const name = opencodeTitleAsName(await opencode.sessionTitle(sessionId))
+      lastTitleFailure = null
+      return name
+    } catch (err) {
+      const failure = err instanceof Error ? err.message : String(err)
+      if (failure !== lastTitleFailure) {
+        process.stderr.write(`switchboard: opencode title lookup for ${sessionId} failed: ${failure}\n`)
+      }
+      lastTitleFailure = failure
+      return null
+    }
   }
 
   /**
@@ -533,7 +560,7 @@ export async function startServer(opts: {
 
   /**
    * The opencode counterpart of the socket wake: mail goes in as a turn
-   * queued on the session through the OpenCode server. A TUI that polls for
+   * queued on the session through OpenCode. A TUI that polls for
    * the row (now, or within the poll grace period) delivers it in its own
    * process instead, so the server is left alone then. The polling check
    * runs before anything is awaited, while a poll that notify() just
@@ -548,7 +575,7 @@ export async function startServer(opts: {
     const delivery = pendingDelivery(current)
     if (!delivery) return false
     try {
-      await opencode.promptAsync(recipient.client_session_id, inboxDeliveryText(delivery))
+      await opencode.queueTurn(recipient.client_session_id, inboxDeliveryText(delivery))
     } catch (err) {
       process.stderr.write(`switchboard: opencode wake skipped for ${delivery.alias}: ${err instanceof Error ? err.message : err}\n`)
       return false
@@ -1070,8 +1097,8 @@ export async function startServer(opts: {
     /**
      * Who a tool call acts for. A connection from Claude Code or Codex acts
      * for the row it is bound to. An OpenCode server shares one connection
-     * among all its sessions, so its plugin names the session in every call
-     * (client_kind="opencode", client_session_id) and the connection itself
+     * among all its sessions, so every call names its session (OpenCode 2.x
+     * in _meta, the 1.x plugin in the arguments) and the connection itself
      * is never bound. Once a connection has named an OpenCode session, a call
      * without a name is refused rather than guessed.
      */
@@ -1079,7 +1106,7 @@ export async function startServer(opts: {
       const { name } = req.params
       const args = (req.params.arguments as Record<string, unknown> | undefined) ?? {}
       mirrorSessionNames()
-      const opencodeSessionId = opencodeSessionIdIn(args)
+      const opencodeSessionId = opencodeSessionIdInMeta(req.params._meta) ?? opencodeSessionIdIn(args)
       if (opencodeSessionId === null) {
         if (carriesOpencodeSessions) throw new Error(OPENCODE_IDENTITY_MISSING)
         if (name !== 'register') autoBind()

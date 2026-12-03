@@ -624,6 +624,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 | `SWITCHBOARD_POLLER_STATE_DIR` | `<家目錄>/.claude` | Stop hook 的鎖檔與狀態檔 |
 | `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | 本機 line-gateway |
 | `SWITCHBOARD_CODEX_WS_URL` | 未設 | Codex app-server 的 WebSocket 位址。有設才會主動叫醒 Codex 同伴（3-6） |
+| `SWITCHBOARD_OPENCODE_SERVICE_FILE` | 未設 | OpenCode 2.x 背景服務的 `service.json` 路徑。有設才會主動叫醒 OpenCode 同伴、名字跟著 session 標題；與下一列都設時以這一列為準（`docs/specs/2026-12-03-opencode-2x.zh-TW.md`） |
 | `SWITCHBOARD_OPENCODE_URL` | 未設 | headless OpenCode server 的位址（例如 `http://127.0.0.1:4747`）。有設才會主動叫醒 OpenCode 同伴（3-8）、名字跟著 session 標題（1-4） |
 
 - 掛成系統服務時，服務帳號的家目錄不是使用者的家目錄，前三個路徑要明寫。漏了不會報錯：漏 `SWITCHBOARD_DB` 會開到空的資料庫；漏 `SWITCHBOARD_CLAUDE_DIR` 會讀不到任何 Claude Code 工作階段，叫不醒人、名字也不會同步。
