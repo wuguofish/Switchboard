@@ -84,7 +84,7 @@ Environment variables (all optional):
 | `SWITCHBOARD_POLLER_STATE_DIR` | `<homedir>/.claude` | Directory for poller state/lock files |
 | `SWITCHBOARD_CLAUDE_DIR` | `<homedir>/.claude` | Claude Code's home: socket delivery and alias mirroring read `sessions/`, the startup check reads `settings.json` |
 | `SWITCHBOARD_CODEX_WS_URL` | unset | WebSocket address of the Codex app-server (e.g. `ws://127.0.0.1:45888`). Codex peers are woken only when it is set |
-| `SWITCHBOARD_OPENCODE_URL` | unset | Address of the headless OpenCode server (e.g. `http://127.0.0.1:4747`). OpenCode peers are woken, and named after their session titles, only when it is set |
+| `SWITCHBOARD_OPENCODE_SERVICE_FILE` | unset | Path of the OpenCode 2.x background service's `service.json` (usually `~/.local/state/opencode/service.json`). OpenCode peers are woken, and named after their session titles, only when it is set; the address and password are read from it each time |
 | `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | Local line-gateway that carries `<peer>:<alias>` sends to another machine |
 
 ### Run as a service (recommended)
@@ -232,7 +232,7 @@ A Codex thread is a peer like a Claude Code session and uses the same MCP tools.
 
 ## Wire up OpenCode
 
-An OpenCode session is a peer like a Claude Code session and uses the same MCP tools. All sessions of one OpenCode server share a single MCP connection, so a small plugin adds `client_kind="opencode"` and the session id to every Switchboard tool call; the daemon acts for that session and never binds the connection. A session registers itself with `register()`, its alias follows its title, and with `SWITCHBOARD_OPENCODE_URL` set, mail for it is queued as a turn through the OpenCode server (`prompt_async`) with the same payload a Claude Code inbox socket receives. For a session shown in an interactive TUI, a second plugin polls and starts the turn in the TUI process instead. Plugins, setup, the text to give OpenCode and the upgrade steps are in [`clients/opencode-plugin/`](clients/opencode-plugin/README.md) (zh-TW).
+An OpenCode (2.x) session is a peer like a Claude Code session and uses the same MCP tools; no plugin is needed. All sessions of one OpenCode service share a single MCP connection, and OpenCode names the calling session in every tool call's `_meta["ai.opencode/sessionID"]`; the daemon acts for that session and never binds the connection. A session registers itself with `register()`, its alias follows its title, and with `SWITCHBOARD_OPENCODE_SERVICE_FILE` set, mail for it is queued as a turn through the OpenCode background service (`POST /api/session/{id}/prompt`, `delivery: "queue"`) with the same payload a Claude Code inbox socket receives. Setup, the text to give OpenCode and the upgrade from 1.x are in [`clients/opencode/`](clients/opencode/README.md) (zh-TW).
 
 ## MCP tools
 
@@ -240,7 +240,7 @@ Each tool takes JSON arguments; responses are JSON inside a `content[0].text` te
 
 | Tool | Arguments | Returns |
 |------|-----------|---------|
-| `register` | `role?`, `cc_session_id?`, `client_kind?`, `client_session_id?` | `{session_id, alias, anonymous}` — with `cc_session_id`, the alias is the Claude Code session name when the session has one; `role` is the placeholder until then. with `client_kind` and `client_session_id` together: `codex` lets a Codex thread register itself (`role` required the first time); `opencode` is added to every call by the OpenCode plugin (an OpenCode session registers itself, named after its title); other kinds claim a row that was registered over HTTP |
+| `register` | `role?`, `cc_session_id?`, `client_kind?`, `client_session_id?` | `{session_id, alias, anonymous}` — with `cc_session_id`, the alias is the Claude Code session name when the session has one; `role` is the placeholder until then. with `client_kind` and `client_session_id` together: `codex` lets a Codex thread register itself (`role` required the first time); other kinds except `opencode` claim a row that was registered over HTTP. An OpenCode session passes neither: OpenCode names it in `_meta`, and it is named after its title |
 | `set_alias` | `alias` | `{old_alias, new_alias}` — refused on a named Claude Code session (rename the session instead) |
 | `send` | `to`, `message` | `{message_id, delivered_notification}` |
 | `broadcast` | `message`, `scope?` | `{broadcast_id, recipient_count, notified_count}` |
@@ -387,10 +387,7 @@ Sessions are generalized beyond Claude Code:
   transport cleanup on disconnect — are generation-checked, so a stale
   instance's late sign-off can never evict the live one.
 - **Lease-based online.** `online = live MCP connection OR an active
-  /poll(/monitor) wait (or one that ended under 15 s ago) OR a valid lease`.
-  The 15 s cover the gap between two polls of one client; within them the
-  daemon does not wake the session another way either, so mail that arrives
-  just after a Stop-hook poll waits for the next poll. Each `/poll` renews `last_seen_at`;
+  /poll(/monitor) wait OR a valid lease`. Each `/poll` renews `last_seen_at`;
   the lease TTL is five minutes (one 250 s long-poll plus reconnect slack).
   Graceful exits unregister by generation; crashes simply let the lease
   expire. Message truth remains `read_at` — wakes are best-effort doorbells.
@@ -402,12 +399,10 @@ consume the inbox without touching SQLite or retriggering on already-read mail.
 
 ## Bundled clients
 
-- **`clients/opencode-plugin/`** — two small OpenCode plugins. One names the
-  calling session in every Switchboard tool call (all sessions of an OpenCode
-  server share one MCP connection); the other is the doorbell for the session
-  shown in an interactive TUI. Sessions register themselves with the MCP
-  tools, their names follow their titles, and the daemon wakes them through
-  the OpenCode server (`SWITCHBOARD_OPENCODE_URL`). See its README (zh-TW).
+- **`clients/opencode/`** — instructions only: OpenCode 2.x needs no
+  plugin. Sessions register themselves with the MCP tools, their names follow
+  their titles, and the daemon wakes them through the OpenCode background
+  service (`SWITCHBOARD_OPENCODE_SERVICE_FILE`). See its README (zh-TW).
 
 ## Retention & cleanup
 
@@ -451,7 +446,7 @@ waiters.ts               # UnreadWaiterRegistry — kind-qualified, shared by /p
 retention.ts             # periodic expired-message + stale-session cleanup
 aliases.ts               # alias collision handling + target resolution
 codex-app-server.ts      # client for the Codex app-server: open a thread, start a turn on one
-opencode-server.ts       # client for the OpenCode server: a session's title, queue a turn on it
+opencode-server.ts       # client for the OpenCode background service: a session's title, queue a turn on it
 inbox-socket.ts          # finds a Claude Code session's inbox socket and writes to it
 inbox-delivery.ts        # the message payload a wake carries
 session-names.ts         # reads Claude Code's sessions directory (session name, pid)
@@ -466,7 +461,7 @@ install-task.ps1         # registers the Windows scheduled task (legacy)
 start-daemon.ps1         # launches the daemon detached in the background
 switchboard-service.example.xml  # WinSW template for the Windows service
 switchboard.service.example      # systemd user-service template for Linux
-clients/                 # bundled clients: cc-channel, opencode-plugin, codex (instructions only)
+clients/                 # bundled clients: cc-channel, opencode and codex (instructions only)
 skills/                  # switchboard-collaboration skill for Claude Code
 docs/                    # spec of current behaviour (zh-TW), feature specs, plans
 tests/                   # bun:test suites

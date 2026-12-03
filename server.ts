@@ -30,7 +30,7 @@ import { inboxDeliveryLine, inboxDeliveryText, type InboxDelivery } from './inbo
 import { isProcessAlive, readSessionRecords, sessionNameFor } from './session-names'
 import { peerPidForClientPort } from './peer-pid'
 import { connectCodexAppServer, type CodexAppServer } from './codex-app-server'
-import { connectOpencodeServer, opencodeTitleAsName, type OpencodeServer } from './opencode-server'
+import { connectOpencodeService, opencodeTitleAsName, type OpencodeServer } from './opencode-server'
 import { defaultSessionsDir } from './inbox-socket'
 import type { BroadcastScope, ClientKind, SessionRow } from './types'
 import { isSessionOnline } from './online'
@@ -53,16 +53,22 @@ const CLIENT_KINDS: readonly ClientKind[] = ['claude_code', 'codex', 'opencode',
 const BROADCAST_SCOPES: readonly BroadcastScope[] = ['all', 'same_kind', 'same_cwd']
 /** Counted in code points, so one CJK character or emoji is one character. */
 const STATUS_MAX_CHARS = 200
-const POLL_GRACE_MS = 15_000
 /** Least time between two title lookups for one OpenCode session. */
 const OPENCODE_MIRROR_INTERVAL_MS = 5_000
 
+/** Where OpenCode 2.x names the calling session in every tools/call. */
+const OPENCODE_SESSION_META_KEY = 'ai.opencode/sessionID'
+
 const OPENCODE_IDENTITY_MISSING =
-  'this connection has carried OpenCode sessions, so every call must name its session ' +
-  '(client_kind="opencode", client_session_id); this one did not. Check that the Switchboard OpenCode plugin is installed'
+  'this connection has carried OpenCode sessions, so every call must name its session in ' +
+  `_meta["${OPENCODE_SESSION_META_KEY}"]; this one did not`
 const OPENCODE_IDENTITY_ON_BOUND_CONNECTION =
   'this connection is registered as a session of its own and cannot act for an OpenCode session'
 const OPENCODE_NOT_REGISTERED = 'this OpenCode session is not registered; call register first'
+const OPENCODE_KIND_IN_ARGUMENTS =
+  'client_kind "opencode" is not accepted here: OpenCode names its session in _meta itself; call register() without client_kind'
+/** The kinds an MCP register call may name; an OpenCode session is known by its _meta instead. */
+const MCP_REGISTER_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter((kind) => kind !== 'opencode')
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }> }
 
@@ -70,17 +76,10 @@ function textResult(body: unknown): ToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(body) }] }
 }
 
-/** The OpenCode session a tool call names, or null when it names none. */
-function opencodeSessionIdIn(args: Record<string, unknown>): string | null {
-  if (args.client_kind !== 'opencode') return null
-  const sessionId = args.client_session_id
+/** The OpenCode session a tool call's _meta names, or null when it names none. */
+function opencodeSessionIdInMeta(meta: unknown): string | null {
+  const sessionId = (meta as Record<string, unknown> | undefined)?.[OPENCODE_SESSION_META_KEY]
   return typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId.trim() : null
-}
-
-/** Tool arguments without the identity the OpenCode plugin adds to every call. */
-function withoutOpencodeIdentity(args: Record<string, unknown>): Record<string, unknown> {
-  const { client_kind: _kind, client_session_id: _sessionId, ...toolArgs } = args
-  return toolArgs
 }
 
 class RequestValidationError extends Error {}
@@ -227,17 +226,11 @@ export async function startServer(opts: {
    */
   codexWsUrl?: string
   /**
-   * How long after a /poll ends its client still counts as waiting, so the
-   * gap between two polls is not mistaken for "nobody is watching". Tests
-   * shorten it.
+   * Path of the OpenCode background service's service.json. With it, mail
+   * for an opencode peer is queued as a turn on its session and opencode rows
+   * take their session titles as names.
    */
-  pollGraceMs?: number
-  /**
-   * Origin of the headless OpenCode server. With it, mail for an opencode
-   * peer is queued as a turn on its session and opencode rows take their
-   * session titles as names.
-   */
-  opencodeUrl?: string
+  opencodeServiceFile?: string
   /** Least time between two title lookups for one OpenCode session. Tests shorten it. */
   opencodeMirrorIntervalMs?: number
 }): Promise<ServerHandle> {
@@ -254,7 +247,7 @@ export async function startServer(opts: {
         },
       })
     : null
-  const opencode: OpencodeServer | null = opts.opencodeUrl ? connectOpencodeServer(opts.opencodeUrl) : null
+  const opencode: OpencodeServer | null = opts.opencodeServiceFile ? connectOpencodeService(opts.opencodeServiceFile) : null
   const opencodeMirrorIntervalMs = opts.opencodeMirrorIntervalMs ?? OPENCODE_MIRROR_INTERVAL_MS
 
   /**
@@ -293,11 +286,25 @@ export async function startServer(opts: {
   /** OpenCode session id → when its title was last asked for. */
   const opencodeTitleCheckedAt = new Map<string, number>()
 
+  /** The last title lookup failure logged; the same failure in a row is logged once. */
+  let lastTitleFailure: string | null = null
+
   /** The name the session's title gives right now; null without a reachable server or a real title. */
   async function opencodeSessionName(sessionId: string): Promise<string | null> {
     if (!opencode) return null
     opencodeTitleCheckedAt.set(sessionId, Date.now())
-    return opencodeTitleAsName(await opencode.sessionTitle(sessionId))
+    try {
+      const name = opencodeTitleAsName(await opencode.sessionTitle(sessionId))
+      lastTitleFailure = null
+      return name
+    } catch (err) {
+      const failure = err instanceof Error ? err.message : String(err)
+      if (failure !== lastTitleFailure) {
+        process.stderr.write(`switchboard: opencode title lookup for ${sessionId} failed: ${failure}\n`)
+      }
+      lastTitleFailure = failure
+      return null
+    }
   }
 
   /**
@@ -377,7 +384,7 @@ export async function startServer(opts: {
 
   const registry = new ConnectionRegistry()
   const retention = startRetentionLoop(db, registry)
-  const waiters = new UnreadWaiterRegistry(opts.pollGraceMs ?? POLL_GRACE_MS)
+  const waiters = new UnreadWaiterRegistry()
 
   const getOrCreateExternalSender = (alias: string): string => {
     const existing = findSessionByAlias(db, alias)
@@ -533,9 +540,9 @@ export async function startServer(opts: {
 
   /**
    * The opencode counterpart of the socket wake: mail goes in as a turn
-   * queued on the session through the OpenCode server. A TUI that polls for
-   * the row (now, or within the poll grace period) delivers it in its own
-   * process instead, so the server is left alone then. The polling check
+   * queued on the session through the OpenCode background service, behind
+   * any turn it is running. Same payload, same rule for marking it read, same
+   * skip when something is already polling for the row. The polling check
    * runs before anything is awaited, while a poll that notify() just
    * answered still counts.
    */
@@ -548,7 +555,7 @@ export async function startServer(opts: {
     const delivery = pendingDelivery(current)
     if (!delivery) return false
     try {
-      await opencode.promptAsync(recipient.client_session_id, inboxDeliveryText(delivery))
+      await opencode.queueTurn(recipient.client_session_id, inboxDeliveryText(delivery))
     } catch (err) {
       process.stderr.write(`switchboard: opencode wake skipped for ${delivery.alias}: ${err instanceof Error ? err.message : err}\n`)
       return false
@@ -843,8 +850,8 @@ export async function startServer(opts: {
      *   - A Codex thread owns its row too, but its connection closes whenever
      *     the app-server unloads the idle thread, and nothing can revive the
      *     row then. So closing keeps the row and only unregister releases it.
-     *   - A claimed row belongs to whoever registered it over HTTP (the
-     *     OpenCode plugin): this connection never releases it.
+     *   - A claimed row belongs to whoever registered it over HTTP: this
+     *     connection never releases it.
      */
     function bindConnection(sessionId: string, generation: number, releases: { onClose: boolean; onUnregister: boolean }): void {
       currentSwitchboardId = sessionId
@@ -925,8 +932,8 @@ export async function startServer(opts: {
               },
               client_kind: {
                 type: 'string',
-                enum: CLIENT_KINDS,
-                description: 'Optional peer client kind, supplied with client_session_id. "codex": a Codex thread registers itself (role required the first time) or rebinds to its row. "opencode": supplied on every call by the Switchboard OpenCode plugin, not by you; the session registers itself and its alias follows the session title. Other kinds: claim a row that was registered over HTTP.',
+                enum: MCP_REGISTER_KINDS,
+                description: 'Optional peer client kind, supplied with client_session_id. "codex": a Codex thread registers itself (role required the first time) or rebinds to its row. Other kinds: claim a row that was registered over HTTP. An OpenCode session passes neither: OpenCode tells Switchboard which session is calling, and its alias follows the session title.',
               },
               client_session_id: {
                 type: 'string',
@@ -1069,17 +1076,16 @@ export async function startServer(opts: {
     // --- Call tool ---
     /**
      * Who a tool call acts for. A connection from Claude Code or Codex acts
-     * for the row it is bound to. An OpenCode server shares one connection
-     * among all its sessions, so its plugin names the session in every call
-     * (client_kind="opencode", client_session_id) and the connection itself
-     * is never bound. Once a connection has named an OpenCode session, a call
-     * without a name is refused rather than guessed.
+     * for the row it is bound to. OpenCode shares one connection among its
+     * sessions and names the calling session in each call's _meta, so the
+     * connection itself is never bound. Once a connection has named an
+     * OpenCode session, a call without a name is refused rather than guessed.
      */
     mcpServer.setRequestHandler(CallToolRequestSchema, async (req) => {
       const { name } = req.params
       const args = (req.params.arguments as Record<string, unknown> | undefined) ?? {}
       mirrorSessionNames()
-      const opencodeSessionId = opencodeSessionIdIn(args)
+      const opencodeSessionId = opencodeSessionIdInMeta(req.params._meta)
       if (opencodeSessionId === null) {
         if (carriesOpencodeSessions) throw new Error(OPENCODE_IDENTITY_MISSING)
         if (name !== 'register') autoBind()
@@ -1088,7 +1094,7 @@ export async function startServer(opts: {
       autoBind()
       if (currentSwitchboardId) throw new Error(OPENCODE_IDENTITY_ON_BOUND_CONNECTION)
       carriesOpencodeSessions = true
-      return callToolForOpencode(name, withoutOpencodeIdentity(args), opencodeSessionId)
+      return callToolForOpencode(name, args, opencodeSessionId)
     })
 
     /** A tool call made for an OpenCode session. Every successful call renews its row's lease. */
@@ -1172,8 +1178,9 @@ export async function startServer(opts: {
           if (cc_session_id) {
             throw new Error('use either cc_session_id or client_kind + client_session_id')
           }
-          if (typeof clientKindArg !== 'string' || !CLIENT_KINDS.includes(clientKindArg as ClientKind)) {
-            throw new Error(`client_kind must be one of: ${CLIENT_KINDS.join(', ')}`)
+          if (clientKindArg === 'opencode') throw new Error(OPENCODE_KIND_IN_ARGUMENTS)
+          if (typeof clientKindArg !== 'string' || !MCP_REGISTER_KINDS.includes(clientKindArg as ClientKind)) {
+            throw new Error(`client_kind must be one of: ${MCP_REGISTER_KINDS.join(', ')}`)
           }
           if (typeof clientSessionIdArg !== 'string' || clientSessionIdArg.trim() === '') {
             throw new Error('client_session_id is required and must be a non-empty string')
@@ -1661,16 +1668,10 @@ export async function startServer(opts: {
 
     const initial = countUnreadBySessionId(db, session.id)
     if (initial > 0) {
-      waiters.notePoll(
-        clientKind,
-        clientSessionId,
-        ownerToken !== undefined && generation !== undefined ? { ownerToken, generation } : undefined,
-      )
       return Response.json({
         status: 'unread',
         count: initial,
         alias: session.alias,
-        generation: session.generation,
         message: `SWITCHBOARD INBOX: ${initial} unread message(s) for role "${session.alias}" — read them with read_messages (MCP) or POST /messages/read`,
       })
     }
@@ -1704,7 +1705,6 @@ export async function startServer(opts: {
         status: 'unread',
         count: final,
         alias: session.alias,
-        generation: session.generation,
         message: `SWITCHBOARD INBOX: ${final} unread message(s) for role "${session.alias}" — read them with read_messages (MCP) or POST /messages/read`,
       })
     }

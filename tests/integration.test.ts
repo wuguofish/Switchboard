@@ -1454,7 +1454,7 @@ test('an opencode peer registers, polls and reads under its own kind', async () 
 
   await postJson(EXTERNAL_SEND_URL, { from: 'oc-sender', to: 'oc-peer', message: 'hello opencode' })
   const poll = await fetch(`${POLL_URL}?client_kind=opencode&client_session_id=oc-session-1&timeout_s=1`)
-  expect((await poll.json()).status).toBe('unread')
+  expect(await poll.json()).toEqual({ status: 'unread', count: 1, alias: 'oc-peer', message: expect.any(String) })
 
   const read = await (await postJson(MESSAGE_READ_URL, {
     client_kind: 'opencode',
