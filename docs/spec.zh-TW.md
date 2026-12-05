@@ -23,7 +23,7 @@ Claude Code 2.1.224 起，同一台機器上 Claude Code 之間可以用原生�
 - Claude Code 的 SessionStart／Stop hook 與 `poller-shim.ps1` 的內部做法
 - `clients/cc-channel/` 用戶端的內部做法
 - line-gateway 的跨機簽章與通道
-- 安裝成系統服務的步驟
+- 安裝成常駐程式的步驟（系統服務或排程工作，見 README）
 
 ## 相關資料結構及欄位
 
@@ -621,7 +621,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 | `SWITCHBOARD_CODEX_WS_URL` | 未設 | Codex app-server 的 WebSocket 位址。有設才會主動叫醒 Codex 同伴（3-6） |
 | `SWITCHBOARD_OPENCODE_SERVICE_FILE` | 未設 | OpenCode 背景服務的 `service.json` 路徑（通常 `~/.local/state/opencode/service.json`）。有設才會主動叫醒 OpenCode 同伴（3-8）、名字跟著 session 標題（1-4） |
 
-- 掛成系統服務時，服務帳號的家目錄不是使用者的家目錄，前三個路徑要明寫。漏了不會報錯：漏 `SWITCHBOARD_DB` 會開到空的資料庫；漏 `SWITCHBOARD_CLAUDE_DIR` 會讀不到任何 Claude Code 工作階段，叫不醒人、名字也不會同步。
+- 掛成系統服務時，服務帳號的家目錄不是使用者的家目錄，`SWITCHBOARD_DB`、`SWITCHBOARD_CLAUDE_DIR`、`SWITCHBOARD_POLLER_STATE_DIR` 三個路徑要明寫。漏了不會報錯：漏 `SWITCHBOARD_DB` 會開到空的資料庫；漏 `SWITCHBOARD_CLAUDE_DIR` 會讀不到任何 Claude Code 工作階段，叫不醒人、名字也不會同步。
 - 只綁 `127.0.0.1`。**沒有任何認證**：能連到這個埠的程式都可以用任何名字寄信、讀任何 identity 的信。
 - 閒置逾時設為 255 秒（Bun 允許的上限）。`/poll` 的 250 秒上限與 `/monitor` 的 240 秒空白字元都是配合這個值。
 - 對外回傳的時間固定是台北時間，寫在 `time.ts`。

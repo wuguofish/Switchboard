@@ -87,14 +87,41 @@ Environment variables (all optional):
 | `SWITCHBOARD_OPENCODE_SERVICE_FILE` | unset | Path of the OpenCode 2.x background service's `service.json` (usually `~/.local/state/opencode/service.json`). OpenCode peers are woken, and named after their session titles, only when it is set; the address and password are read from it each time |
 | `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | Local line-gateway that carries `<peer>:<alias>` sends to another machine |
 
-### Run as a service (recommended)
+### Run in the background (recommended)
 
 Running the daemon from a terminal ties its lifetime to that window. On Windows
 11 the tie is literal: Windows Terminal hosts every console program, so closing
-the window sends `CTRL_CLOSE` to the daemon as well. A service has no console.
+the window sends `CTRL_CLOSE` to the daemon as well. Both Windows options below
+run it without a console.
 
-**Windows** — [WinSW](https://github.com/winsw/winsw/releases), saved next to the
-repo as `switchboard-service.exe`:
+**Windows** — a scheduled task that runs as you, with no stored password and no
+console, started at boot:
+
+```powershell
+Copy-Item switchboard-daemon.example.cmd switchboard-daemon.cmd
+# fill in the paths inside it, then from an elevated shell:
+powershell -ExecutionPolicy Bypass -File install-task.ps1
+```
+
+This registers and starts the task `Switchboard Daemon` (S4U logon).
+`switchboard-daemon.cmd` sets the environment, runs the daemon and starts it
+again three seconds after it exits. So to restart the daemon, end its process
+from an elevated shell and let the script bring it back:
+
+```powershell
+Stop-Process -Id (Get-NetTCPConnection -LocalPort 9876 -State Listen).OwningProcess -Force
+```
+
+`Stop-ScheduledTask` ends the script but leaves the daemon running, so to stop
+it for good, stop the task first and then end the process the same way.
+
+Run the daemon as yourself when it has to reach something that is open to your
+account only. The Codex app-server control socket is one: a daemon running as
+`LocalSystem` cannot connect to it.
+
+**Windows, as a service** — [WinSW](https://github.com/winsw/winsw/releases),
+saved next to the repo as `switchboard-service.exe`. The service runs as
+`LocalSystem`, so it suits setups without Codex peers on the managed app-server:
 
 ```powershell
 Copy-Item switchboard-service.example.xml switchboard-service.xml
@@ -118,21 +145,11 @@ loginctl enable-linger "$USER"   # survive reboots without logging in first
 Logs go to the journal (`journalctl --user -u switchboard -f`) and restarting
 needs no elevation: `systemctl --user restart switchboard`.
 
-Both templates spell out all three path variables instead of leaning on
+All the templates spell out all three path variables instead of leaning on
 `os.homedir()`, because a service account's home is not yours. Omit
 `SWITCHBOARD_DB` and the daemon quietly opens an empty database; omit
 `SWITCHBOARD_CLAUDE_DIR` and socket delivery finds no sessions while aliases
 stop following renames. Neither failure says anything.
-
-### Auto-start on login (Windows scheduled task, legacy)
-
-```powershell
-powershell -File install-task.ps1
-```
-
-Registers the scheduled task `Switchboard MCP Daemon`, which runs
-`start-daemon.ps1` at user logon. Superseded by the service above — see the
-console-close caveat.
 
 ## Wire up Claude Code
 
@@ -457,7 +474,8 @@ types.ts                 # shared types
 poller.ts                # legacy bun-based Stop-hook poller (fallback)
 poller-shim.ps1          # PowerShell Stop-hook shim (default)
 hook-session-start.ts    # SessionStart hook that injects cc_session_id
-install-task.ps1         # registers the Windows scheduled task (legacy)
+install-task.ps1         # registers the Windows scheduled task that runs the daemon as you
+switchboard-daemon.example.cmd   # template for the script that task runs
 start-daemon.ps1         # launches the daemon detached in the background
 switchboard-service.example.xml  # WinSW template for the Windows service
 switchboard.service.example      # systemd user-service template for Linux

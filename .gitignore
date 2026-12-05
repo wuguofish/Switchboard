@@ -9,3 +9,4 @@ logs/
 *.log
 switchboard-service.exe
 switchboard-service.xml
+switchboard-daemon.cmd
