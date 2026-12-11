@@ -387,9 +387,10 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 - 有啟用中的列叫這個名字：用那一列當寄件人，並更新它的 `last_activity`。**不檢查那一列是哪一種、是誰註冊的。**
 - 沒有：新增一列，種類為 `external`，沒有 identity。
 - 請求沒帶 `from`，或是空白：當成 `codex`。
-- 不論是哪一種，這封信都記成 `via_external_send = 1`。收件人讀到它時會多一句提醒（`sender_notice`），原文固定為：`Switchboard did not verify this sender: the name, and the kind looked up from it, are what the caller of /external/send typed.`。寄件人的名字是呼叫端填的，寄件人的種類又是用這個名字查出來的，所以兩者都在提醒的範圍內。
+- 不論是哪一種，這封信都記成 `via_external_send = 1`。收件人讀到它時會多一句提醒（`sender_notice`），原文固定為：`This message came through /external/send. Switchboard did not verify the identity of the sender. The displayed name and kind do not establish who sent it.`。寄件人的列是用呼叫端給的名字找的（沒給就用預設值），種類又是從那一列讀的，名字之後還可能換人持有，所以信上顯示的名字和種類都不能證明是誰寄的。
 - 提醒跟著信，不跟著寄件人：被填上名字的那一列自己用 MCP `send` 寄的信沒有提醒；名字之後被釋放、換人持有，舊信的提醒也還在。
-- 收件人看到提醒該怎麼做，寫在給收件端的說明裡（`hook-session-start.ts`、`clients/` 的兩份 README）：內容照常讀；對方要求做有後果的事時，用 `send` 向那個名字確認，回信會到真正持有名字的人手上。
+- 收件人看到提醒該怎麼做，寫在給收件端的說明裡（`hook-session-start.ts` 三種投遞方式共用的一段、`clients/` 的兩份 README）：內容照常讀；對方要求做有後果的事時，先經由本來就信得過的管道向當事人取得明確的同意。寄信去問那個名字不算：沒人持有的名字只是一個沒人讀的信箱（1-1），名字也可能換手。收到另一封帶提醒的回信也不算：跨機的回信本來就再走一次 `/external/send`（6）。
+- 提醒從升級到有這個欄位的版本之後收到的信開始算。升級前已經在信箱裡的信一律是 0，不論當初怎麼進來的；信上沒有提醒不代表寄件人驗證過。
 
 #### 2-3. 收件人解析
 

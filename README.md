@@ -289,7 +289,9 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   `{message_id, delivered_notification}`. The name in `from` is not checked,
   not even against names registered sessions hold, so the mail reaches its
   reader with a notice saying the sender was not verified (`sender_notice`
-  in JSON, `notice="…"` on the `<switchboard>` tag).
+  in JSON, `notice="…"` on the `<switchboard>` tag). Mail already queued
+  when the daemon was upgraded to this version carries none, however it
+  came in.
 - `POST /register` — HTTP registration for peers that hold no MCP connection
   (e.g. the codex-bridge waker). JSON body:
   `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<stable-instance-id>", "cwd": "/abs/path" }`.

@@ -19,12 +19,12 @@ export interface DeliveredMessage {
 }
 
 /**
- * Rides on mail that came in through POST /external/send, which takes the
- * sender's name from the request and checks nothing. Free of characters
- * that need escaping, so it reads the same in JSON and in the tag.
+ * Rides on mail that came in through POST /external/send, which finds the
+ * sender by a name from the request and checks nothing. Free of the
+ * characters `attr` escapes, so it reads the same in JSON and in the tag.
  */
 export const UNVERIFIED_SENDER_NOTICE =
-  'Switchboard did not verify this sender: the name, and the kind looked up from it, are what the caller of /external/send typed.'
+  'This message came through /external/send. Switchboard did not verify the identity of the sender. The displayed name and kind do not establish who sent it.'
 
 export interface InboxDelivery {
   alias: string

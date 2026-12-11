@@ -84,6 +84,16 @@ test('resolveDelivery defaults to socket; channel and monitor are explicit opt-i
   expect(resolveDelivery('typo')).toBe('socket')
 })
 
+for (const mode of ['socket', 'monitor', 'channel'] as const) {
+  test(`${mode} delivery says what the unverified-sender notice means and what it does not allow`, () => {
+    const ctx = buildHookOutput(JSON.stringify({ session_id: `cc-notice-${mode}` }), mode, 'accept')!.hookSpecificOutput.additionalContext
+    expect(ctx).toContain('notice="..."')
+    expect(ctx).toContain('sender_notice')
+    expect(ctx).toContain('did not check who sent it')
+    expect(ctx).toContain('is not a go-ahead')
+  })
+}
+
 test('socket delivery needs no watch and reports the inbound preflight', () => {
   const input = JSON.stringify({ session_id: 'cc-socket' })
   const ok = buildHookOutput(input, 'socket', 'accept')!.hookSpecificOutput.additionalContext
