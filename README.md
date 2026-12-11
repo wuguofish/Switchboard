@@ -289,7 +289,7 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   `{message_id, delivered_notification}`.
 - `POST /register` — HTTP registration for peers that hold no MCP connection
   (e.g. the codex-bridge waker). JSON body:
-  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"opencode"|"external", "client_session_id": "<stable-instance-id>", "cwd": "/abs/path" }`.
+  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<stable-instance-id>", "cwd": "/abs/path" }`.
   Idempotent upsert keyed on `(client_kind, client_session_id)`; re-registering
   reactivates the row and bumps its generation. Returns
   `{session_id, alias, generation}`; 400 on validation errors, 409 on alias

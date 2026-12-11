@@ -266,7 +266,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`
  ；`from` 可省略，預設 `codex`。回傳 `{message_id, delivered_notification}`。
 - `POST /register` — 給不持 MCP 連線的 peer（例如 codex-bridge 的 waker）用的 HTTP 註冊。JSON body：
-  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"opencode"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
+  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
   以 `(client_kind, client_session_id)` 冪等 upsert；重複註冊會重新啟用該列並遞增 generation。回傳
   `{session_id, alias, generation}`；驗證錯誤回 400、alias 衝突回 409。
   選填 `owner_token` 啟用 ownership CAS：取得無主 identity 或接手 lease 已過期的
