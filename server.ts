@@ -750,10 +750,9 @@ export async function startServer(opts: {
 
     const to = typeof body.to === 'string' ? body.to.trim() : ''
     const message = typeof body.message === 'string' ? body.message : ''
-    const from = typeof body.from === 'string' && body.from.trim()
-      ? body.from.trim()
-      : 'codex'
+    const from = typeof body.from === 'string' ? body.from.trim() : ''
 
+    if (!from) return Response.json({ error: 'from is required' }, { status: 400 })
     if (!to) return Response.json({ error: 'to is required' }, { status: 400 })
     if (!message) return Response.json({ error: 'message is required' }, { status: 400 })
 
