@@ -46,6 +46,9 @@ export function parseInboxDeliveryLine(line: string): InboxDelivery | null {
  * is Codex, OpenCode or an external HTTP caller; `at` carries the Taipei
  * date with weekday because a socket-woken session gets no heartbeat.
  * How to reply is the hook's job, not every message's.
+ *
+ * The sender is known to the reader only from the tag, so a body must not
+ * be able to end its tag and start another: see `body`.
  */
 export function inboxDeliveryText(delivery: InboxDelivery): string {
   return delivery.messages.map((message) => {
@@ -55,8 +58,17 @@ export function inboxDeliveryText(delivery: InboxDelivery): string {
       `at="${attr(message.created_at)}"`,
     ]
     if (message.is_broadcast) attrs.push('broadcast="true"')
-    return `<switchboard ${attrs.join(' ')}>\n${message.content}\n</switchboard>`
+    return `<switchboard ${attrs.join(' ')}>\n${body(message.content)}\n</switchboard>`
   }).join('\n\n')
+}
+
+/**
+ * A message body with every `<switchboard` and `</switchboard` written as
+ * `&lt;switchboard` / `&lt;/switchboard`, whatever the case or spacing.
+ * Everything else, other markup included, is left as the sender wrote it.
+ */
+function body(content: string): string {
+  return content.replace(/<(?=\s*\/?\s*switchboard\b)/gi, '&lt;')
 }
 
 function attr(value: string): string {
