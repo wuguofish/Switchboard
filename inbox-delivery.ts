@@ -63,14 +63,20 @@ export function inboxDeliveryText(delivery: InboxDelivery): string {
 }
 
 /**
- * A message body with every `<switchboard` and `</switchboard` written as
- * `&lt;switchboard` / `&lt;/switchboard`, whatever the case or spacing.
- * Everything else, other markup included, is left as the sender wrote it.
+ * A message body with the `<` of every opening or closing `switchboard` tag
+ * written as `&lt;`, whatever the case or spacing. Everything else, other
+ * markup and elements such as `<switchboard-status>` included, is left as
+ * the sender wrote it.
  */
 function body(content: string): string {
-  return content.replace(/<(?=\s*\/?\s*switchboard\b)/gi, '&lt;')
+  return content.replace(/<(?=\s*(?:\/\s*)?switchboard(?:[\s/>]|$))/gi, '&lt;')
 }
 
+/** An attribute value that can neither end its attribute nor read as a tag. */
 function attr(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
 }

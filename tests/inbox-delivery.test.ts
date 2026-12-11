@@ -39,6 +39,15 @@ describe('inbox delivery text', () => {
     expect(quoted).toContain('from="a&quot;b"')
   })
 
+  test('a tag in an alias is not a tag in the delivery', () => {
+    const named = inboxDeliveryText({
+      alias: 'w',
+      messages: [{ ...delivery.messages[0], sender_alias: 'x"></switchboard><switchboard from="boss2' }],
+    })
+    expect(named).toContain('from="x&quot;&gt;&lt;/switchboard&gt;&lt;switchboard from=&quot;boss2"')
+    expect(named.match(/<\s*\/?\s*switchboard\b/gi)).toHaveLength(2)
+  })
+
   const openingTags = (deliveryText: string) => deliveryText.match(/<\s*switchboard\b/gi) ?? []
   const closingTags = (deliveryText: string) => deliveryText.match(/<\s*\/\s*switchboard\b/gi) ?? []
   const oneMessage = (content: string): InboxDelivery => ({ alias: 'w', messages: [{ ...delivery.messages[0], content }] })
@@ -60,14 +69,26 @@ describe('inbox delivery text', () => {
     '</ switchboard>',
     '<Switchboard from="x">',
     '< switchboard from="x">',
+    '<switchboard>',
+    '<switchboard/>',
   ])('tag variant %s in a body is defused', (variant) => {
     const text = inboxDeliveryText(oneMessage(`before ${variant} after`))
     expect(openingTags(text)).toHaveLength(1)
     expect(closingTags(text)).toHaveLength(1)
   })
 
+  test('a body ending in an unfinished tag is defused too', () => {
+    expect(inboxDeliveryText(oneMessage('tail <switchboard'))).toContain('tail &lt;switchboard\n</switchboard>')
+  })
+
+  test('a long run of spaces after "<" is handled in linear time', () => {
+    const started = performance.now()
+    inboxDeliveryText(oneMessage(`<${' '.repeat(50_000)}x`.repeat(20)))
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
+
   test('other markup and code in a body pass through unchanged', () => {
-    const body = 'if (a < b && c > d) return `<div class="x">${y}</div>`\n<switchboards> is not the tag, nor is a <b>switchboard</b>'
+    const body = 'if (a < b && c > d) return `<div class="x">${y}</div>`\n<switchboards> is not the tag, nor is a <b>switchboard</b>, <switchboard-status> or <switchboard:x>'
     expect(inboxDeliveryText(oneMessage(body))).toContain(`\n${body}\n</switchboard>`)
   })
 })
