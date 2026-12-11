@@ -473,7 +473,8 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 </switchboard>
 ```
 
-- 廣播的信多一個屬性 `broadcast="true"`。寄件人沒有名字時 `from` 為 `unknown`。
+- 廣播的信多一個屬性 `broadcast="true"`。寄件人沒有名字時 `from` 為 `unknown`。屬性值裡的 `&`、`"`、`<`、`>` 寫成 `&amp;`、`&quot;`、`&lt;`、`&gt;`。
+- 收件端只能從標籤認寄件人，所以信的內容裡出現 `switchboard` 的開頭或結尾標籤（不分大小寫，`<`、`/` 後面有空白也算；`<switchboard-status>` 這類別的元素不算）時，開頭的 `<` 寫成 `&lt;`，內容就沒辦法結束自己的標籤、再接一個假的。其餘內容照原樣。資料庫存的、`read_messages` 回的都是原文，只有這段文字會改寫。Codex 與 OpenCode 被叫醒時收到的是同一段文字。
 
 #### 3-4. `GET /poll`
 
