@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { inboxDeliveryLine, inboxDeliveryText, parseInboxDeliveryLine, type InboxDelivery } from '../inbox-delivery'
+import { inboxDeliveryLine, inboxDeliveryText, parseInboxDeliveryLine, UNVERIFIED_SENDER_NOTICE, type InboxDelivery } from '../inbox-delivery'
 
 const delivery: InboxDelivery = {
   alias: 'worker',
@@ -32,6 +32,23 @@ describe('inbox delivery text', () => {
       + '\n\n'
       + '<switchboard from="unknown" kind="external" at="2026-09-15T16:02:00+08:00" broadcast="true">\nping\n</switchboard>',
     )
+  })
+
+  test('a sender notice rides on the opening tag, where the body cannot reach it', () => {
+    const noticed = inboxDeliveryText({
+      alias: 'w',
+      messages: [{ ...delivery.messages[0], sender_notice: UNVERIFIED_SENDER_NOTICE }],
+    })
+    expect(noticed).toBe(
+      `<switchboard from="boss" kind="claude_code" at="2026-09-15T16:00:00+08:00" notice="${UNVERIFIED_SENDER_NOTICE}">`
+      + '\ndo the thing\nsecond line\n</switchboard>',
+    )
+    expect(UNVERIFIED_SENDER_NOTICE).not.toMatch(/[&"<>]/)
+  })
+
+  test('a sender notice survives the stream line', () => {
+    const noticed: InboxDelivery = { alias: 'w', messages: [{ ...delivery.messages[0], sender_notice: UNVERIFIED_SENDER_NOTICE }] }
+    expect(parseInboxDeliveryLine(inboxDeliveryLine(noticed))).toEqual(noticed)
   })
 
   test('quotes in an alias cannot break out of the attribute', () => {

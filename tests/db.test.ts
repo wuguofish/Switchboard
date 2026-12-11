@@ -355,8 +355,9 @@ test('migration upgrades Phase 2.5 schema without losing data', () => {
     recipient_id: string
     content: string
     reply_to: string | null
+    via_external_send: number
   }, []>(`
-    SELECT id, sender_id, recipient_id, content, reply_to
+    SELECT id, sender_id, recipient_id, content, reply_to, via_external_send
     FROM messages
   `).get()
   expect(message).toEqual({
@@ -365,6 +366,7 @@ test('migration upgrades Phase 2.5 schema without losing data', () => {
     recipient_id: 'active-id',
     content: 'keep me',
     reply_to: null,
+    via_external_send: 0,
   })
 
   migrated.query(`
@@ -549,6 +551,16 @@ test('client session helpers use client_kind as an identity namespace', () => {
   expect(findSessionByClientSessionId(db, 'codex', 'shared-id')?.id).toBe(codex)
   expect(findSessionByClientSessionId(db, 'external', 'shared-id')).toBeNull()
   expect(findSessionById(db, codex)?.cwd).toBe('/workspace/codex')
+})
+
+test('insertMessage records whether the mail came through /external/send', () => {
+  const sender = createSession(db, { alias: 'via-sender' })
+  const recipient = createSession(db, { alias: 'via-recipient' })
+  insertMessage(db, { sender_id: sender, recipient_id: recipient, broadcast_id: null, content: 'over MCP' })
+  insertMessage(db, { sender_id: sender, recipient_id: recipient, broadcast_id: null, content: 'over HTTP', via_external_send: true })
+
+  const messages = fetchUnreadForRecipient(db, recipient)
+  expect(messages.map((message) => [message.content, message.via_external_send])).toEqual([['over MCP', 0], ['over HTTP', 1]])
 })
 
 test('insertMessage stores nullable reply_to', () => {

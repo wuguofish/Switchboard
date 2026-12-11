@@ -261,7 +261,7 @@ Each tool takes JSON arguments; responses are JSON inside a `content[0].text` te
 | `set_alias` | `alias` | `{old_alias, new_alias}` — refused on a named Claude Code session (rename the session instead) |
 | `send` | `to`, `message` | `{message_id, delivered_notification}` |
 | `broadcast` | `message`, `scope?` | `{broadcast_id, recipient_count, notified_count}` |
-| `read_messages` | — | `{messages: [...]}` — only mail no wake has carried; mail delivered by a wake is already read |
+| `read_messages` | — | `{messages: [...]}` — only mail no wake has carried; mail delivered by a wake is already read. Mail that came in through `/external/send` carries `sender_notice`, a sentence saying its sender name was not verified |
 | `list_sessions` | `peer?`, `include_offline?` | `[{session_id, alias, client_kind, online, created_at, last_activity, status, status_updated_at}, ...]` — online sessions, each with the status it set (`null` when none). `include_offline: true` adds offline aliases that kept a status, with `online: false` and `null` session fields. With `peer`, `{peer, sessions: [{alias, client_kind, online, last_activity, status, status_updated_at}, ...]}` from that machine, aliases already prefixed (`include_offline` is ignored) |
 | `set_status` | `text` | `{alias, status, updated_at}` — one status line for this session's alias, at most 200 characters; an empty string clears it and returns `null`s. Nobody is notified; others read it through `list_sessions`. Needs a registered session with an alias |
 | `recall` | `message_id` | `{recalled_count}` |
@@ -286,7 +286,10 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   codex-bridge to notify Claude Code when a background job finishes. JSON body:
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`.
   `from` is optional and defaults to `codex`. Returns
-  `{message_id, delivered_notification}`.
+  `{message_id, delivered_notification}`. The name in `from` is not checked,
+  not even against names registered sessions hold, so the mail reaches its
+  reader with a notice saying the sender was not verified (`sender_notice`
+  in JSON, `notice="…"` on the `<switchboard>` tag).
 - `POST /register` — HTTP registration for peers that hold no MCP connection
   (e.g. the codex-bridge waker). JSON body:
   `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<stable-instance-id>", "cwd": "/abs/path" }`.
@@ -331,7 +334,7 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   - `{status: "no-session"}` — alias is gone; shim exits 0
 - `GET /monitor?cc_session_id=<uuid>` — persistent chunked text stream for Claude Code's `Monitor` tool. One line per event:
   - `hello <alias>` — baseline, emitted once on connect when inbox is empty
-  - `inbox <json>` — the unread messages themselves, `{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast}]}`, on connect if any are waiting and whenever a `send`/`broadcast` arrives; the rows are marked read as the line goes out
+  - `inbox <json>` — the unread messages themselves, `{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, sender_notice?}]}`, on connect if any are waiting and whenever a `send`/`broadcast` arrives; the rows are marked read as the line goes out
   - `heartbeat <iso-ts>` — emitted every 4 hr of silence as a visible time tick, e.g. `heartbeat 2026-04-24(五)T13:38:25+08:00`; the `(X)` after the date is the Taipei weekday, so subscribers read it rather than deriving it and getting the UTC/Taipei day boundary wrong (a silent space byte goes out every 240s to keep Bun's `idleTimeout` from cutting the stream)
   - Append `&heartbeat_secs=N` to the `/monitor` URL to change that interval (clamped to 240..86400). Every heartbeat wake is a cold start for an LLM subscriber — the prompt cache has expired, so the whole context is rewritten at cache-write price — which makes the interval a direct cost knob: doubling it halves the idle burn.
 

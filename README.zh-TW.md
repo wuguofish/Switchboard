@@ -240,7 +240,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
 | `set_alias` | `alias` | `{old_alias, new_alias}`——有名字的 Claude Code session 會被拒絕（請改 session 名字） |
 | `send` | `to`、`message` | `{message_id, delivered_notification}` |
 | `broadcast` | `message`、`scope?` | `{broadcast_id, recipient_count, notified_count}` |
-| `read_messages` | — | `{messages: [...]}`——只回沒有任何喚醒帶走的信；喚醒送到的已是已讀 |
+| `read_messages` | — | `{messages: [...]}`——只回沒有任何喚醒帶走的信；喚醒送到的已是已讀。經 `/external/send` 進來的信多一個 `sender_notice`，是一句「寄件人名字沒有驗證過」的提醒 |
 | `list_sessions` | `peer?`、`include_offline?` | `[{session_id, alias, client_kind, online, created_at, last_activity, status, status_updated_at}, ...]`——在線的 session，各自帶著設定的狀態（沒設過是 `null`）。`include_offline: true` 會再列出離線但保留了狀態的 alias，`online: false`，session 相關欄位為 `null`。帶 `peer` 時回那台機器的 `{peer, sessions: [{alias, client_kind, online, last_activity, status, status_updated_at}, ...]}`，alias 已帶前綴（忽略 `include_offline`） |
 | `set_status` | `text` | `{alias, status, updated_at}`——替這個 session 的 alias 設一句狀態，最多 200 字元；空字串會清除狀態，回傳 `null`。不通知任何人，別人透過 `list_sessions` 讀到。需要已註冊、有 alias 的 session |
 | `recall` | `message_id` | `{recalled_count}` |
@@ -265,6 +265,8 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
   codex-bridge 在背景 job 完成後通知 Claude Code。JSON body：
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`
  ；`from` 可省略，預設 `codex`。回傳 `{message_id, delivered_notification}`。
+  `from` 填的名字不做檢查，填到已註冊 session 正在用的名字也收；所以這封信送到收件人手上時會帶一句
+  「寄件人沒有驗證過」的提醒（JSON 裡是 `sender_notice`，`<switchboard>` 標籤上是 `notice="…"`）。
 - `POST /register` — 給不持 MCP 連線的 peer（例如 codex-bridge 的 waker）用的 HTTP 註冊。JSON body：
   `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
   以 `(client_kind, client_session_id)` 冪等 upsert；重複註冊會重新啟用該列並遞增 generation。回傳
@@ -301,7 +303,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
   - `{status: "no-session"}` — alias 消失；shim `exit 0`
 - `GET /monitor?cc_session_id=<uuid>` — 為 Claude Code 的 `Monitor` tool 設計的長駐 chunked text stream，每行一個 event：
   - `hello <alias>` — 連上時的 baseline，inbox 空時才發
-  - `inbox <json>` — 未讀訊息本身，`{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast}]}`；連上時有未讀就發、之後每有 `send` / `broadcast` 到就發，送出同時把那些列標成已讀
+  - `inbox <json>` — 未讀訊息本身，`{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, sender_notice?}]}`；連上時有未讀就發、之後每有 `send` / `broadcast` 到就發，送出同時把那些列標成已讀
   - `heartbeat <iso-ts>` — 每 4 hr 靜默時發一次的可見時間 tick，例如 `heartbeat 2026-04-24(五)T13:38:25+08:00`；日期後面的 `(X)` 是台北時間的星期，訂閱端直接讀它就好，自己從日期推算會在 UTC／台北的換日邊界出錯（每 240s 還會發一個無訊息空白 byte 維持 Bun `idleTimeout` 不砍 stream）
   - 在 `/monitor` 網址後面加 `&heartbeat_secs=N` 可以自訂間隔（下限 240、上限 86400）。對 LLM 訂閱端來說每次心跳喚醒都是冷啟動——prompt cache 早就過期，整包 context 等於用寫入價重寫一次——所以間隔就是成本旋鈕，拉長一倍、閒置消耗就少一半。
 

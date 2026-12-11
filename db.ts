@@ -75,6 +75,9 @@ function migrateSchema(db: Database): void {
       if (!messageColumns.has('reply_to')) {
         db.exec('ALTER TABLE messages ADD COLUMN reply_to TEXT')
       }
+      if (!messageColumns.has('via_external_send')) {
+        db.exec('ALTER TABLE messages ADD COLUMN via_external_send INTEGER NOT NULL DEFAULT 0')
+      }
     }
   })()
 }
@@ -436,6 +439,7 @@ export interface InsertMessageInput {
   broadcast_id: string | null
   reply_to?: string | null
   content: string
+  via_external_send?: boolean
 }
 
 export function insertMessage(db: Database, input: InsertMessageInput): string {
@@ -443,9 +447,9 @@ export function insertMessage(db: Database, input: InsertMessageInput): string {
   const now = nowUtc()
   db.query(`
     INSERT INTO messages (
-      id, sender_id, recipient_id, broadcast_id, reply_to, content, created_at, read_at
+      id, sender_id, recipient_id, broadcast_id, reply_to, content, created_at, read_at, via_external_send
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
   `).run(
     id,
     input.sender_id,
@@ -454,13 +458,14 @@ export function insertMessage(db: Database, input: InsertMessageInput): string {
     input.reply_to ?? null,
     input.content,
     now,
+    input.via_external_send ? 1 : 0,
   )
   return id
 }
 
 export function fetchUnreadForRecipient(db: Database, recipient_id: string): MessageRow[] {
   return db.query<MessageRow, [string]>(`
-    SELECT id, sender_id, recipient_id, broadcast_id, reply_to, content, created_at, read_at
+    SELECT id, sender_id, recipient_id, broadcast_id, reply_to, content, created_at, read_at, via_external_send
     FROM messages
     WHERE recipient_id = ? AND read_at IS NULL
     ORDER BY created_at ASC

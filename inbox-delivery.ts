@@ -14,7 +14,17 @@ export interface DeliveredMessage {
   created_at: string
   content: string
   is_broadcast: boolean
+  /** What the reader should know about how far to trust `sender_alias` and `sender_kind`; absent when there is nothing to say. */
+  sender_notice?: string
 }
+
+/**
+ * Rides on mail that came in through POST /external/send, which takes the
+ * sender's name from the request and checks nothing. Free of characters
+ * that need escaping, so it reads the same in JSON and in the tag.
+ */
+export const UNVERIFIED_SENDER_NOTICE =
+  'Switchboard did not verify this sender: the name, and the kind looked up from it, are what the caller of /external/send typed.'
 
 export interface InboxDelivery {
   alias: string
@@ -58,6 +68,7 @@ export function inboxDeliveryText(delivery: InboxDelivery): string {
       `at="${attr(message.created_at)}"`,
     ]
     if (message.is_broadcast) attrs.push('broadcast="true"')
+    if (message.sender_notice) attrs.push(`notice="${attr(message.sender_notice)}"`)
     return `<switchboard ${attrs.join(' ')}>\n${body(message.content)}\n</switchboard>`
   }).join('\n\n')
 }
