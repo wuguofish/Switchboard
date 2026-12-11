@@ -1391,6 +1391,25 @@ async function postJson(url: string, body: unknown): Promise<Response> {
   })
 }
 
+test('/external/send turns away mail that names no sender', async () => {
+  const recipient = await makeClient('unsigned-rcp')
+  await recipient.callTool({ name: 'register', arguments: { role: 'unsigned-rcp', cc_session_id: 'cc-unsigned-rcp' } })
+
+  for (const from of [undefined, '', '   ', 7]) {
+    const resp = await postJson(EXTERNAL_SEND_URL, { from, to: 'unsigned-rcp', message: 'who is this' })
+    expect(resp.status).toBe(400)
+    expect(await resp.json()).toEqual({ error: 'from is required' })
+  }
+  for (const notAnObject of [null, 'unsigned-rcp', ['unsigned-rcp']]) {
+    const resp = await postJson(EXTERNAL_SEND_URL, notAnObject)
+    expect(resp.status).toBe(400)
+    expect(await resp.json()).toEqual({ error: 'request body must be a JSON object' })
+  }
+  expect(toolJson(await recipient.callTool({ name: 'read_messages', arguments: {} })).messages).toEqual([])
+
+  await recipient.close()
+})
+
 test('mail posted to /external/send under a registered name says so; other names and the session itself do not', async () => {
   const named = await makeClient('notice-named')
   await named.callTool({ name: 'register', arguments: { role: 'notice-named', cc_session_id: 'cc-notice-named' } })

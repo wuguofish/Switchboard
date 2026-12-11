@@ -57,7 +57,9 @@ title: Switchboard：主流程圖（一封信從寄出到被處理）
 flowchart
   start(收到寄信請求) --> entry{從哪個入口進來？}
   entry -- "MCP 的 send" --> bound{這條連線已綁定某一列，或 _meta 帶著已註冊的 OpenCode session？}
-  entry -- "HTTP 的 external/send" --> from_name[[決定外部寄件人]]
+  entry -- "HTTP 的 external/send" --> signed{"from 是去掉頭尾空白後不是空的字串？"}
+  signed -- N --> err_unsigned(回應I，不寫入訊息)
+  signed -- Y --> from_name[[決定外部寄件人]]
   bound -- N --> err_unbound(回錯誤，要求先註冊)
   bound -- Y --> resolve[[解析收件人]]
   from_name --> resolve
@@ -76,10 +78,7 @@ flowchart
 title: Switchboard：子流程：決定外部寄件人
 ---
 flowchart
-  from_name(決定外部寄件人) --> has_from{請求有帶 from？}
-  has_from -- N --> use_default[把 from 當成 codex]
-  has_from -- Y --> lookup{有啟用中的列叫這個名字？}
-  use_default --> lookup
+  from_name(決定外部寄件人) --> lookup{有啟用中的列叫這個名字？}
   lookup -- Y --> reuse[用那一列當寄件人，不論它是哪一種]
   lookup -- N --> create[新增一列，種類為 external，沒有 identity]
   reuse --> done(寄件人確定)
@@ -237,7 +236,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 | F | 找不到這組 identity 的啟用中的列 | 404／`{error: "session not found"}` |
 | G | `/poll` 找不到列，或列沒有名字 | 200／`{status: "no-session"}` |
 | H | `/monitor` 找不到列，或列沒有名字 | 404／`{status: "no-session"}` |
-| I | `/external/send` 缺 `to`、缺 `message`、或找不到收件人 | 400／`{error}` |
+| I | `/external/send` 的內容不是 JSON 物件；`from`、`to`、`message` 有缺、不是字串、或是空的（`from`、`to` 去掉頭尾空白後算）；找不到收件人 | 400／`{error}` |
 | J | 用了端點不支援的 HTTP 方法 | 405／純文字 |
 | K | 沒有這個路徑 | 404／純文字 `Not Found` |
 
@@ -378,15 +377,14 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 |---|---|---|
 | MCP `send(to, message)` | 這條連線綁的那一列 | 名字或列的 `id`；也可寫成 `<peer>:<alias>` 寄到另一台機器 |
 | MCP `broadcast(message, scope?)` | 同上 | 依 `scope` 篩選（見 2-4） |
-| HTTP `POST /external/send`，內容 `{to, message, from?}` | `from` 這個名字對應的列（見 2-2） | 名字或列的 `id`；不支援跨機 |
+| HTTP `POST /external/send`，內容 `{from, to, message}` | `from` 這個名字對應的列（見 2-2） | 名字或列的 `id`；不支援跨機 |
 
 #### 2-2. 外部寄件人
 
-`/external/send` 用 `from` 的名字找寄件人：
+`/external/send` 用 `from` 的名字找寄件人（`from` 必填：沒帶、不是字串、或去掉頭尾空白後是空的，回 **回應I**，錯誤訊息 `from is required`，不寫入任何訊息）：
 
 - 有啟用中的列叫這個名字：用那一列當寄件人，並更新它的 `last_activity`。**不檢查那一列是哪一種、是誰註冊的。**
 - 沒有：新增一列，種類為 `external`，沒有 identity。
-- 請求沒帶 `from`，或是空白：當成 `codex`。
 - 不論是哪一種，這封信都記成 `via_external_send = 1`。
 - 用到的列種類不是 `external` 時，也就是 `from` 填到一個已註冊同伴正在用的名字，收件人讀到這封信會多一句提醒（`sender_notice`），原文固定為：`This message came through /external/send under the name of a registered session. Switchboard did not verify that the session sent it.`。這封信顯示的名字和種類都是那個同伴的，但 Switchboard 沒有驗證是不是它寄的。
 - 用到的列是 `external` 時沒有提醒：排程用的名字、另一台機器經 line-gateway 寄來的 `<peer>:<alias>`、第一次出現的名字、用 `/register` 註冊成 `external` 的同伴都是這種，信上的種類就寫著 `external`。這些寄件人不擋也不提醒，避免打亂既有的協作。判斷只看列的種類，不看名字的樣子。
@@ -644,7 +642,6 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 | 編號 | 缺口 | 目前的影響 |
 |---|---|---|
 | G1 | 沒有 MCP 連線的同伴，沒有「用自己的身分寄信」的端點 | 註冊、等信、讀信都會驗 identity 與 `generation`，寄信卻只有 `/external/send`，靠 `from` 的名字找寄件人。任何程式填任何名字都會被接受，包括別人正在用的名字。不擋的理由是避免誤擋；填到已註冊同伴的名字時，收件人從信上的提醒（2-2）知道這封信不一定是那個同伴寄的 |
-| G2 | `/external/send` 沒帶 `from` 時用 `codex` | 特定產品的名字寫成預設值 |
 | G3 | 只有 Claude Code、Codex、OpenCode 會被 Switchboard 主動叫醒 | 其他產品要自己養一支程式掛著 `/poll` |
 | G4 | `/monitor` 只認 `claude_code` | 其他種類的同伴不能用串流拿信的內容 |
 | G5 | 廣播、收回、設定狀態只有 MCP 工具 | 沒有 MCP 的同伴做不到這三件事 |

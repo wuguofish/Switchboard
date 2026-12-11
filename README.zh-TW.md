@@ -264,7 +264,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
 - `POST /external/send` — 給本機非 MCP 程序投遞訊息用，例如
   codex-bridge 在背景 job 完成後通知 Claude Code。JSON body：
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`
- ；`from` 可省略，預設 `codex`。回傳 `{message_id, delivered_notification}`。
+  ；三個欄位都必填，沒帶 `from` 回 400。回傳 `{message_id, delivered_notification}`。
   `from` 填的名字不做檢查。名字查到的是一個種類不是 `external` 的 session 時也收，信上顯示的就是那個 session 的名字和種類，
   所以這種信送到收件人手上時會帶一句「不一定是那個 session 寄的」的提醒（JSON 裡是 `sender_notice`，
   `<switchboard>` 標籤上是 `notice="…"`）。其他情況寄件人是一列 `external`（排程的名字、別台機器的 `<peer>:<alias>`、

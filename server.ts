@@ -741,19 +741,22 @@ export async function startServer(opts: {
       return new Response('Method Not Allowed', { status: 405 })
     }
 
-    let body: Record<string, unknown>
+    let parsed: unknown
     try {
-      body = await req.json()
+      parsed = await req.json()
     } catch {
       return Response.json({ error: 'invalid JSON body' }, { status: 400 })
     }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return Response.json({ error: 'request body must be a JSON object' }, { status: 400 })
+    }
+    const body = parsed as Record<string, unknown>
 
     const to = typeof body.to === 'string' ? body.to.trim() : ''
     const message = typeof body.message === 'string' ? body.message : ''
-    const from = typeof body.from === 'string' && body.from.trim()
-      ? body.from.trim()
-      : 'codex'
+    const from = typeof body.from === 'string' ? body.from.trim() : ''
 
+    if (!from) return Response.json({ error: 'from is required' }, { status: 400 })
     if (!to) return Response.json({ error: 'to is required' }, { status: 400 })
     if (!message) return Response.json({ error: 'message is required' }, { status: 400 })
 

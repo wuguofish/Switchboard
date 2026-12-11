@@ -285,8 +285,8 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
 - `POST /external/send` — local non-MCP send endpoint for programs such as
   codex-bridge to notify Claude Code when a background job finishes. JSON body:
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`.
-  `from` is optional and defaults to `codex`. Returns
-  `{message_id, delivered_notification}`. The name in `from` is not checked.
+  All three fields are required; a request without `from` gets a 400.
+  Returns `{message_id, delivered_notification}`. The name in `from` is not checked.
   When the name finds a session whose kind is not `external`, the mail is
   still accepted and shows under that session's name and kind, so it
   reaches its reader with a notice saying the session may not have sent it
