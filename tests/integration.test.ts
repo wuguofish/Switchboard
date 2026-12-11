@@ -1414,7 +1414,21 @@ test('mail posted to /external/send under a registered name says so; other names
   expect(own.map((m: any) => m.sender_alias)).toEqual(['notice-named'])
   expect(own[0]).not.toHaveProperty('sender_notice')
 
+  await postJson(REGISTER_URL, { alias: 'notice-ext', client_kind: 'external', client_session_id: 'notice-ext' })
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-ext', to: 'notice-rcp', message: 'a registered external peer' })
+  expect((await read()).map((m: any) => [m.sender_alias, m.sender_kind, m.sender_notice])).toEqual([
+    ['notice-ext', 'external', undefined],
+  ])
+
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-named', to: 'notice-rcp', message: 'still unread when the session leaves' })
   await named.close()
+  await new Promise((r) => setTimeout(r, 80))
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-named', to: 'notice-rcp', message: 'its name once nobody holds it' })
+  expect((await read()).map((m: any) => [m.sender_alias, m.sender_kind, m.sender_notice])).toEqual([
+    [null, 'claude_code', UNVERIFIED_SENDER_NOTICE],
+    ['notice-named', 'external', undefined],
+  ])
+
   await recipient.close()
 })
 
