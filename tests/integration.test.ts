@@ -184,7 +184,7 @@ for (const testCase of [
     notifiedCount: 1,
   },
 ] as const) {
-  test(`broadcast scope=${testCase.scope} filters recipients and queues offline opencode like any other peer`, async () => {
+  test(`broadcast scope=${testCase.scope} filters recipients and queues offline codex like any other peer`, async () => {
     const senderIdentity = `scope-sender-${testCase.scope}`
     await postJson(REGISTER_URL, {
       alias: `scope-sender-${testCase.scope}`,
@@ -205,13 +205,13 @@ for (const testCase of [
     const offlineCodexId = `offline-codex-${testCase.scope}`
     await postJson(REGISTER_URL, {
       alias: onlineCodexId,
-      client_kind: 'opencode',
+      client_kind: 'codex',
       client_session_id: onlineCodexId,
       cwd: '/workspace/shared',
     })
     await postJson(REGISTER_URL, {
       alias: offlineCodexId,
-      client_kind: 'opencode',
+      client_kind: 'codex',
       client_session_id: offlineCodexId,
       cwd: '/workspace/shared',
     })
@@ -223,7 +223,7 @@ for (const testCase of [
     })
 
     const onlinePoll = fetch(
-      `${POLL_URL}?client_kind=opencode&client_session_id=${onlineCodexId}&timeout_s=1`,
+      `${POLL_URL}?client_kind=codex&client_session_id=${onlineCodexId}&timeout_s=1`,
     )
     await new Promise((resolve) => setTimeout(resolve, 80))
 
@@ -242,10 +242,10 @@ for (const testCase of [
       testCase.onlineCodexDelivered ? 'unread' : 'timeout',
     )
 
-    // An offline opencode peer in scope gets a mailbox row like any other kind
+    // An offline codex peer in scope gets a mailbox row like any other kind
     // and reads it when it polls later.
     const offlinePoll = await fetch(
-      `${POLL_URL}?client_kind=opencode&client_session_id=${offlineCodexId}&timeout_s=1`,
+      `${POLL_URL}?client_kind=codex&client_session_id=${offlineCodexId}&timeout_s=1`,
     )
     expect((await offlinePoll.json()).status).toBe(
       testCase.onlineCodexDelivered ? 'unread' : 'timeout',
@@ -1443,45 +1443,19 @@ test('HTTP register upserts active and released peer sessions with increasing ge
   })
 })
 
-test('an opencode peer registers, polls and reads under its own kind', async () => {
-  const registered = await (await postJson(REGISTER_URL, {
+test('HTTP register and poll do not serve the opencode kind', async () => {
+  const register = await postJson(REGISTER_URL, {
     alias: 'oc-peer',
     client_kind: 'opencode',
     client_session_id: 'oc-session-1',
     cwd: '/workspace/oc',
-  })).json()
-  expect(registered).toEqual({ session_id: expect.any(String), alias: 'oc-peer', generation: 1 })
-
-  await postJson(EXTERNAL_SEND_URL, { from: 'oc-sender', to: 'oc-peer', message: 'hello opencode' })
-  const poll = await fetch(`${POLL_URL}?client_kind=opencode&client_session_id=oc-session-1&timeout_s=1`)
-  expect(await poll.json()).toEqual({ status: 'unread', count: 1, alias: 'oc-peer', message: expect.any(String) })
-
-  const read = await (await postJson(MESSAGE_READ_URL, {
-    client_kind: 'opencode',
-    client_session_id: 'oc-session-1',
-    generation: registered.generation,
-  })).json()
-  expect(read.messages.map((message: any) => message.content)).toEqual(['hello opencode'])
-
-  // The same session id under another kind is a different identity.
-  const codexPoll = await fetch(`${POLL_URL}?client_kind=codex&client_session_id=oc-session-1&timeout_s=1`)
-  expect((await codexPoll.json()).status).toBe('no-session')
-})
-
-test('an offline opencode peer gets a broadcast copy', async () => {
-  await postJson(REGISTER_URL, {
-    alias: 'oc-offline',
-    client_kind: 'opencode',
-    client_session_id: 'oc-offline-1',
-    cwd: '/workspace/oc',
   })
-  const sender = await makeClient('oc-broadcast-sender')
-  await sender.callTool({ name: 'register', arguments: { role: 'oc-broadcast-sender' } })
-  await sender.callTool({ name: 'broadcast', arguments: { message: 'to everyone' } })
+  expect(register.status).toBe(400)
+  expect((await register.json()).error).toBe('client_kind must be one of: claude_code, codex, external')
 
-  const poll = await fetch(`${POLL_URL}?client_kind=opencode&client_session_id=oc-offline-1&timeout_s=1`)
-  expect((await poll.json()).status).toBe('unread')
-  await sender.close()
+  const poll = await fetch(`${POLL_URL}?client_kind=opencode&client_session_id=oc-session-1&timeout_s=1`)
+  expect(poll.status).toBe(400)
+  expect(await poll.text()).toBe('Invalid client_kind; expected one of: claude_code, codex, external')
 })
 
 test('HTTP register owner CAS acquires, renews, and takes over an expired lease', async () => {
@@ -1964,11 +1938,11 @@ test('HTTP register validates JSON, required fields, and client_kind', async () 
     },
     {
       body: { alias: 'peer', client_kind: 'other', client_session_id: 'thread', cwd: '/workspace' },
-      error: 'client_kind must be one of: claude_code, codex, opencode, external',
+      error: 'client_kind must be one of: claude_code, codex, external',
     },
     {
       body: { alias: 'peer', client_session_id: 'thread', cwd: '/workspace' },
-      error: 'client_kind must be one of: claude_code, codex, opencode, external',
+      error: 'client_kind must be one of: claude_code, codex, external',
     },
     {
       body: { alias: 'peer', client_kind: 'codex', client_session_id: '   ', cwd: '/workspace' },

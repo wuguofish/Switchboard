@@ -69,6 +69,8 @@ const OPENCODE_KIND_IN_ARGUMENTS =
   'client_kind "opencode" is not accepted here: OpenCode names its session in _meta itself; call register() without client_kind'
 /** The kinds an MCP register call may name; an OpenCode session is known by its _meta instead. */
 const MCP_REGISTER_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter((kind) => kind !== 'opencode')
+/** The kinds HTTP /register and /poll serve: an OpenCode session registers over MCP and is woken through its background service. */
+const HTTP_PEER_KINDS: readonly ClientKind[] = MCP_REGISTER_KINDS
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }> }
 
@@ -118,6 +120,10 @@ function requireJsonObject(body: unknown): Record<string, unknown> {
   return body as Record<string, unknown>
 }
 
+function requireHttpPeerKind(body: Record<string, unknown>): ClientKind {
+  return requireClientKind(body, HTTP_PEER_KINDS)
+}
+
 function requireNonEmptyString(
   body: Record<string, unknown>,
   field: string,
@@ -131,11 +137,14 @@ function requireNonEmptyString(
   return value.trim()
 }
 
-function requireClientKind(body: Record<string, unknown>): ClientKind {
+function requireClientKind(
+  body: Record<string, unknown>,
+  accepted: readonly ClientKind[] = CLIENT_KINDS,
+): ClientKind {
   const value = body.client_kind
-  if (typeof value !== 'string' || !CLIENT_KINDS.includes(value as ClientKind)) {
+  if (typeof value !== 'string' || !accepted.includes(value as ClientKind)) {
     throw new RequestValidationError(
-      `client_kind must be one of: ${CLIENT_KINDS.join(', ')}`,
+      `client_kind must be one of: ${accepted.join(', ')}`,
     )
   }
   return value as ClientKind
@@ -541,14 +550,11 @@ export async function startServer(opts: {
   /**
    * The opencode counterpart of the socket wake: mail goes in as a turn
    * queued on the session through the OpenCode background service, behind
-   * any turn it is running. Same payload, same rule for marking it read, same
-   * skip when something is already polling for the row. The polling check
-   * runs before anything is awaited, while a poll that notify() just
-   * answered still counts.
+   * any turn it is running. Same payload, same rule for marking it read.
+   * Nothing can be polling for an opencode row: /poll does not serve the kind.
    */
   async function wakeOpencode(recipient: SessionRow): Promise<boolean> {
     if (!opencode || !recipient.client_session_id) return false
-    if (waiters.isPolling('opencode', recipient.client_session_id)) return false
     await mirrorOpencodeNames([recipient])
     const current = findSessionById(db, recipient.id)
     if (!current || current.released_at !== null) return false
@@ -572,7 +578,7 @@ export async function startServer(opts: {
     try {
       const body = await parseJsonBody(req)
       const alias = requireNonEmptyString(body, 'alias')
-      const client_kind = requireClientKind(body)
+      const client_kind = requireHttpPeerKind(body)
       const client_session_id = requireNonEmptyString(body, 'client_session_id')
       const cwd = requireNonEmptyString(body, 'cwd')
       const owner_token = optionalNonEmptyString(body, 'owner_token')
@@ -1609,9 +1615,9 @@ export async function startServer(opts: {
       if (!canonicalKind) {
         return new Response('Missing client_kind', { status: 400 })
       }
-      if (!CLIENT_KINDS.includes(canonicalKind as ClientKind)) {
+      if (!HTTP_PEER_KINDS.includes(canonicalKind as ClientKind)) {
         return new Response(
-          `Invalid client_kind; expected one of: ${CLIENT_KINDS.join(', ')}`,
+          `Invalid client_kind; expected one of: ${HTTP_PEER_KINDS.join(', ')}`,
           { status: 400 },
         )
       }

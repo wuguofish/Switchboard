@@ -229,7 +229,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 
 | 代號 | 觸發時機 | 狀態碼／內容 |
 |---|---|---|
-| A | 請求內容不合格：不是 JSON、不是物件、必填欄位缺漏或空白、`client_kind` 不在四種之內、`generation` 不是正整數 | 400／`{error}`，訊息會寫出欄位名稱 |
+| A | 請求內容不合格：不是 JSON、不是物件、必填欄位缺漏或空白、`client_kind` 不在四種之內（`/register` 另外不收 `opencode`）、`generation` 不是正整數 | 400／`{error}`，訊息會寫出欄位名稱 |
 | B | 註冊時名字已被別的啟用中的列佔用 | 409／`{error: "alias already taken: <名字>"}` |
 | C | 註冊時現任擁有者的 lease 還有效 | 409／`{code: "owner_conflict", error, current_generation}` |
 | D | `generation` 與現值不符 | 409／有帶 `owner_token` 時為 `{code: "stale_generation", error, current_generation}`，沒帶時只有 `{error}` |
@@ -259,7 +259,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 | MCP `register`，沒有任何身分資訊 | `claude_code` | 沒有 | 每次都是新的一列；有帶 `role` 而名字已被佔用時拒絕 |
 | MCP `register`，帶 `client_kind: "codex"` 與 `client_session_id`（thread 編號） | `codex` | 有 | Codex 的 thread 註冊自己；列不存在時 `role` 必填 |
 | MCP `register`，`_meta` 帶 OpenCode 的 session 編號（OpenCode 自己帶上，見 1-3） | `opencode` | 有 | OpenCode 的 session 註冊自己；名字見 1-4 |
-| HTTP `POST /register` | 呼叫的人指定 | 有 | 給沒有 MCP 連線的同伴 |
+| HTTP `POST /register` | 呼叫的人指定，`opencode` 除外 | 有 | 給沒有 MCP 連線的同伴。OpenCode 的 session 只經 MCP 註冊，帶 `opencode` 回 400 |
 | `POST /external/send` 的 `from` 是沒見過的名字 | `external` | 沒有 | 只是一個寄件人名字，沒有人會讀它的信箱 |
 | 另一台機器寄來的信（由 line-gateway 呼叫 `/external/send`） | `external` | 沒有 | 名字是 `<peer>:<alias>` |
 
@@ -478,7 +478,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 #### 3-4. `GET /poll`
 
-- 參數：`client_kind`、`client_session_id`、`timeout_s`（1 到 250，預設 240），可加成對的 `owner_token` 與 `generation`。
+- 參數：`client_kind`（`opencode` 除外，帶了回 400）、`client_session_id`、`timeout_s`（1 到 250，預設 240），可加成對的 `owner_token` 與 `generation`。
 - 舊寫法 `cc_session_id=<id>` 等同 `client_kind=claude_code`；兩種寫法不能混用。
 - 回傳三種之一：
 
@@ -530,7 +530,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 #### 3-8. 經 OpenCode 背景服務叫醒
 
-- 條件：已設定 `SWITCHBOARD_OPENCODE_SERVICE_FILE`；收件人種類是 `opencode`，有 session 編號與名字；目前沒有人為它掛著 `/poll`。
+- 條件：已設定 `SWITCHBOARD_OPENCODE_SERVICE_FILE`；收件人種類是 `opencode`，有 session 編號與名字。
 - 位址與密碼：每次叫醒（與 1-4 的查標題）時才讀 `service.json` 的 `url`（只取 origin）與 `password`，所以背景服務重啟換了埠或密碼也跟得上。
 - 做法：先鏡像這一列的名字（1-4），再送 `POST <origin>/api/session/<session 編號>/prompt`，標頭 `Authorization: Basic base64("opencode:<密碼>")`，本文 `{"text": <內容>, "delivery": "queue"}`。內容是所有未讀信，格式與 3-3 寫進 inbox socket 的完全相同。
 - 回 2xx 就把這些信標成已讀。其他情況信維持未讀、不釋放列，log 記一行 `opencode wake skipped for <名字>: <原因>`。原因是固定字串：讀不到檔（附錯誤代碼）、不是 JSON、缺 `url` 或 `password`、`url` 不是 http、連不上（附錯誤代碼）、10 秒逾時、401、404、其他狀態碼（附 OpenCode 的 `_tag`）。log 不含密碼、認證標頭與回應本文。

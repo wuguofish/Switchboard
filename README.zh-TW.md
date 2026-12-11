@@ -266,7 +266,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`
  ；`from` 可省略，預設 `codex`。回傳 `{message_id, delivered_notification}`。
 - `POST /register` — 給不持 MCP 連線的 peer（例如 codex-bridge 的 waker）用的 HTTP 註冊。JSON body：
-  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"opencode"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
+  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
   以 `(client_kind, client_session_id)` 冪等 upsert；重複註冊會重新啟用該列並遞增 generation。回傳
   `{session_id, alias, generation}`；驗證錯誤回 400、alias 衝突回 409。
   選填 `owner_token` 啟用 ownership CAS：取得無主 identity 或接手 lease 已過期的
@@ -290,7 +290,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
   或 `code: "owner_mismatch"`——client 收到這兩種要當「停止喚醒」處理，
   絕不能當成「端點不可用」降級。
 - `GET /poll?client_kind=<kind>&client_session_id=<id>&timeout_s=<1..250>` —
-  正式版 long-poll 等待新訊息，每次呼叫同時為呼叫者續租 lease（更新 `last_seen_at`）。
+  正式版 long-poll 等待新訊息，`<kind>` 是 `claude_code`、`codex` 或 `external`；每次呼叫同時為呼叫者續租 lease（更新 `last_seen_at`）。
   舊格式 `?cc_session_id=<uuid>` 仍支援，等同 `client_kind=claude_code`。可選
   `&owner_token=<t>&generation=<g>`（兩者必須成對出現）讓 poll 帶 ownership 檢查：
   不符時回與 `/messages/read` 相同的 409 body；long-poll 等待結束後會重查 ownership，
