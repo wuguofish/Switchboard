@@ -267,6 +267,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
  ；`from` 可省略，預設 `codex`。回傳 `{message_id, delivered_notification}`。
   `from` 填的名字不做檢查，填到已註冊 session 正在用的名字也收；所以這封信送到收件人手上時會帶一句
   「寄件人沒有驗證過」的提醒（JSON 裡是 `sender_notice`，`<switchboard>` 標籤上是 `notice="…"`）。
+  升級前已在信箱裡的信一律沒有提醒；沒有提醒也不能證明寄件人的身分。
 - `POST /register` — 給不持 MCP 連線的 peer（例如 codex-bridge 的 waker）用的 HTTP 註冊。JSON body：
   `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
   以 `(client_kind, client_session_id)` 冪等 upsert；重複註冊會重新啟用該列並遞增 generation。回傳
