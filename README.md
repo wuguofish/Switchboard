@@ -261,7 +261,7 @@ Each tool takes JSON arguments; responses are JSON inside a `content[0].text` te
 | `set_alias` | `alias` | `{old_alias, new_alias}` — refused on a named Claude Code session (rename the session instead) |
 | `send` | `to`, `message` | `{message_id, delivered_notification}` |
 | `broadcast` | `message`, `scope?` | `{broadcast_id, recipient_count, notified_count}` |
-| `read_messages` | — | `{messages: [...]}` — only mail no wake has carried; mail delivered by a wake is already read. Mail that came in through `/external/send` carries `sender_notice`, a sentence saying its sender name was not verified |
+| `read_messages` | — | `{messages: [...]}` — only mail no wake has carried; mail delivered by a wake is already read. Mail posted to `/external/send` under a registered session's name carries `sender_notice`, a sentence saying the session may not have sent it |
 | `list_sessions` | `peer?`, `include_offline?` | `[{session_id, alias, client_kind, online, created_at, last_activity, status, status_updated_at}, ...]` — online sessions, each with the status it set (`null` when none). `include_offline: true` adds offline aliases that kept a status, with `online: false` and `null` session fields. With `peer`, `{peer, sessions: [{alias, client_kind, online, last_activity, status, status_updated_at}, ...]}` from that machine, aliases already prefixed (`include_offline` is ignored) |
 | `set_status` | `text` | `{alias, status, updated_at}` — one status line for this session's alias, at most 200 characters; an empty string clears it and returns `null`s. Nobody is notified; others read it through `list_sessions`. Needs a registered session with an alias |
 | `recall` | `message_id` | `{recalled_count}` |
@@ -286,12 +286,14 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   codex-bridge to notify Claude Code when a background job finishes. JSON body:
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`.
   `from` is optional and defaults to `codex`. Returns
-  `{message_id, delivered_notification}`. The name in `from` is not checked,
-  not even against names registered sessions hold, so the mail reaches its
-  reader with a notice saying the sender was not verified (`sender_notice`
-  in JSON, `notice="…"` on the `<switchboard>` tag). Mail already queued
-  when the daemon was upgraded to this version carries none, however it
-  came in.
+  `{message_id, delivered_notification}`. The name in `from` is not checked.
+  When it is a name a registered session holds, the mail is still accepted
+  and shows under that session's name and kind, so it reaches its reader
+  with a notice saying the session may not have sent it (`sender_notice` in
+  JSON, `notice="…"` on the `<switchboard>` tag). Any other name, a
+  scheduler's or another machine's `<peer>:<alias>`, shows kind `external`
+  and carries no notice. Mail already queued when the daemon was upgraded to
+  this version carries none, however it came in.
 - `POST /register` — HTTP registration for peers that hold no MCP connection
   (e.g. the codex-bridge waker). JSON body:
   `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<stable-instance-id>", "cwd": "/abs/path" }`.

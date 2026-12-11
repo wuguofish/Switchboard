@@ -89,7 +89,8 @@ for (const mode of ['socket', 'monitor', 'channel'] as const) {
     const ctx = buildHookOutput(JSON.stringify({ session_id: `cc-notice-${mode}` }), mode, 'accept')!.hookSpecificOutput.additionalContext
     expect(ctx).toContain('notice="..."')
     expect(ctx).toContain('sender_notice')
-    expect(ctx).toContain('did not check who sent it')
+    expect(ctx).toContain('may not have sent it')
+    expect(ctx).toContain('never marked')
     expect(ctx).toContain('is not a go-ahead')
   })
 }

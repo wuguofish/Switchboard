@@ -14,17 +14,18 @@ export interface DeliveredMessage {
   created_at: string
   content: string
   is_broadcast: boolean
-  /** What the reader should know about how far to trust `sender_alias` and `sender_kind`; absent when there is nothing to say. */
+  /** What the reader should know about whether `sender_alias` really sent this; absent when there is nothing to say. */
   sender_notice?: string
 }
 
 /**
- * Rides on mail that came in through POST /external/send, which finds the
- * sender by a name from the request and checks nothing. Free of the
- * characters `attr` escapes, so it reads the same in JSON and in the tag.
+ * Rides on mail posted to /external/send under the name of a registered
+ * session: the endpoint finds the sender by a name from the request and
+ * checks nothing. Free of the characters `attr` escapes, so it reads the
+ * same in JSON and in the tag.
  */
 export const UNVERIFIED_SENDER_NOTICE =
-  'This message came through /external/send. Switchboard did not verify the identity of the sender. The displayed name and kind do not establish who sent it.'
+  'This message came through /external/send under the name of a registered session. Switchboard did not verify that the session sent it.'
 
 export interface InboxDelivery {
   alias: string

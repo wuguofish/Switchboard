@@ -464,14 +464,21 @@ export async function startServer(opts: {
         content: message.content,
         created_at: toTaipeiISOString(message.created_at),
         is_broadcast: message.broadcast_id !== null,
-        ...senderNotice(message),
+        ...senderNotice(message, sender),
       }
     })
   }
 
-  /** The notice a message carries to its reader, as the field to spread into it; empty when it carries none. */
-  function senderNotice(message: MessageRow): { sender_notice?: string } {
-    return message.via_external_send ? { sender_notice: UNVERIFIED_SENDER_NOTICE } : {}
+  /**
+   * The notice a message carries to its reader, as the field to spread into
+   * it; empty when it carries none. Mail posted to /external/send carries it
+   * when the name it gave was a registered session's, so it shows under that
+   * session's name and kind. A name of its own gets an `external` row, and
+   * that kind already says where the mail came from.
+   */
+  function senderNotice(message: MessageRow, sender: SessionRow | null): { sender_notice?: string } {
+    const underRegisteredName = message.via_external_send === 1 && sender !== null && sender.client_kind !== 'external'
+    return underRegisteredName ? { sender_notice: UNVERIFIED_SENDER_NOTICE } : {}
   }
 
   /**
@@ -494,7 +501,7 @@ export async function startServer(opts: {
           created_at: toTaipeiHeartbeatString(message.created_at),
           content: message.content,
           is_broadcast: message.broadcast_id !== null,
-          ...senderNotice(message),
+          ...senderNotice(message, sender),
         }
       }),
     }

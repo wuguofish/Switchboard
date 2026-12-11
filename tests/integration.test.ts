@@ -1391,7 +1391,7 @@ async function postJson(url: string, body: unknown): Promise<Response> {
   })
 }
 
-test('mail from /external/send says its sender is unverified; the same name over MCP does not', async () => {
+test('mail posted to /external/send under a registered name says so; other names and the session itself do not', async () => {
   const named = await makeClient('notice-named')
   await named.callTool({ name: 'register', arguments: { role: 'notice-named', cc_session_id: 'cc-notice-named' } })
   const recipient = await makeClient('notice-rcp')
@@ -1399,10 +1399,14 @@ test('mail from /external/send says its sender is unverified; the same name over
   const read = async () => toolJson(await recipient.callTool({ name: 'read_messages', arguments: {} })).messages
 
   await postJson(EXTERNAL_SEND_URL, { from: 'notice-named', to: 'notice-rcp', message: 'typed the name of a registered session' })
-  await postJson(EXTERNAL_SEND_URL, { from: 'notice-nobody', to: 'notice-rcp', message: 'typed a name nobody holds' })
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-clock', to: 'notice-rcp', message: 'a name nobody holds' })
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-clock', to: 'notice-rcp', message: 'the same outside name again' })
+  await postJson(EXTERNAL_SEND_URL, { from: 'office:notice-peer', to: 'notice-rcp', message: 'relayed from another machine' })
   expect((await read()).map((m: any) => [m.sender_alias, m.sender_kind, m.sender_notice])).toEqual([
     ['notice-named', 'claude_code', UNVERIFIED_SENDER_NOTICE],
-    ['notice-nobody', 'external', UNVERIFIED_SENDER_NOTICE],
+    ['notice-clock', 'external', undefined],
+    ['notice-clock', 'external', undefined],
+    ['office:notice-peer', 'external', undefined],
   ])
 
   await named.callTool({ name: 'send', arguments: { to: 'notice-rcp', message: 'sent by the session itself' } })
@@ -1415,6 +1419,8 @@ test('mail from /external/send says its sender is unverified; the same name over
 })
 
 test('a wake carries the unverified-sender notice with the mail', async () => {
+  const named = await makeClient('notice-mon-snd')
+  await named.callTool({ name: 'register', arguments: { role: 'notice-mon-snd', cc_session_id: 'cc-notice-mon-snd' } })
   const recipient = await makeClient('notice-mon-rcp')
   await recipient.callTool({ name: 'register', arguments: { role: 'notice-mon-rcp', cc_session_id: 'cc-notice-mon-rcp' } })
   await postJson(EXTERNAL_SEND_URL, { from: 'notice-mon-snd', to: 'notice-mon-rcp', message: 'knock' })
@@ -1424,6 +1430,7 @@ test('a wake carries the unverified-sender notice with the mail', async () => {
   expect(delivery.messages.map((m) => [m.sender_alias, m.sender_notice])).toEqual([['notice-mon-snd', UNVERIFIED_SENDER_NOTICE]])
   expect(inboxDeliveryText(delivery)).toContain(` notice="${UNVERIFIED_SENDER_NOTICE}">\nknock\n</switchboard>`)
 
+  await named.close()
   await recipient.close()
 })
 
