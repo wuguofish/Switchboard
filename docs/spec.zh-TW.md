@@ -57,7 +57,9 @@ title: Switchboard：主流程圖（一封信從寄出到被處理）
 flowchart
   start(收到寄信請求) --> entry{從哪個入口進來？}
   entry -- "MCP 的 send" --> bound{這條連線已綁定某一列，或 _meta 帶著已註冊的 OpenCode session？}
-  entry -- "HTTP 的 external/send" --> from_name[[決定外部寄件人]]
+  entry -- "HTTP 的 external/send" --> signed{"from 是去掉頭尾空白後不是空的字串？"}
+  signed -- N --> err_unsigned(回應I，不寫入訊息)
+  signed -- Y --> from_name[[決定外部寄件人]]
   bound -- N --> err_unbound(回錯誤，要求先註冊)
   bound -- Y --> resolve[[解析收件人]]
   from_name --> resolve
@@ -234,7 +236,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 | F | 找不到這組 identity 的啟用中的列 | 404／`{error: "session not found"}` |
 | G | `/poll` 找不到列，或列沒有名字 | 200／`{status: "no-session"}` |
 | H | `/monitor` 找不到列，或列沒有名字 | 404／`{status: "no-session"}` |
-| I | `/external/send` 缺 `from`、缺 `to`、缺 `message`、或找不到收件人 | 400／`{error}` |
+| I | `/external/send` 的內容不是 JSON 物件；`from`、`to`、`message` 有缺、不是字串、或是空的（`from`、`to` 去掉頭尾空白後算）；找不到收件人 | 400／`{error}` |
 | J | 用了端點不支援的 HTTP 方法 | 405／純文字 |
 | K | 沒有這個路徑 | 404／純文字 `Not Found` |
 
@@ -379,7 +381,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 
 #### 2-2. 外部寄件人
 
-`/external/send` 用 `from` 的名字找寄件人（`from` 必填，沒帶或空白回 **回應I**，不寫入任何訊息）：
+`/external/send` 用 `from` 的名字找寄件人（`from` 必填：沒帶、不是字串、或去掉頭尾空白後是空的，回 **回應I**，錯誤訊息 `from is required`，不寫入任何訊息）：
 
 - 有啟用中的列叫這個名字：用那一列當寄件人，並更新它的 `last_activity`。**不檢查那一列是哪一種、是誰註冊的。**
 - 沒有：新增一列，種類為 `external`，沒有 identity。

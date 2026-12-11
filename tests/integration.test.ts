@@ -1400,6 +1400,11 @@ test('/external/send turns away mail that names no sender', async () => {
     expect(resp.status).toBe(400)
     expect(await resp.json()).toEqual({ error: 'from is required' })
   }
+  for (const notAnObject of [null, 'unsigned-rcp', ['unsigned-rcp']]) {
+    const resp = await postJson(EXTERNAL_SEND_URL, notAnObject)
+    expect(resp.status).toBe(400)
+    expect(await resp.json()).toEqual({ error: 'request body must be a JSON object' })
+  }
   expect(toolJson(await recipient.callTool({ name: 'read_messages', arguments: {} })).messages).toEqual([])
 
   await recipient.close()
