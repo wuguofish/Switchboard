@@ -390,9 +390,9 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 - 不論是哪一種，這封信都記成 `via_external_send = 1`。
 - 用到的列種類不是 `external` 時，也就是 `from` 填到一個已註冊同伴正在用的名字，收件人讀到這封信會多一句提醒（`sender_notice`），原文固定為：`This message came through /external/send under the name of a registered session. Switchboard did not verify that the session sent it.`。這封信顯示的名字和種類都是那個同伴的，但 Switchboard 沒有驗證是不是它寄的。
 - 用到的列是 `external` 時沒有提醒：排程用的名字、另一台機器經 line-gateway 寄來的 `<peer>:<alias>`、第一次出現的名字、用 `/register` 註冊成 `external` 的同伴都是這種，信上的種類就寫著 `external`。這些寄件人不擋也不提醒，避免打亂既有的協作。判斷只看列的種類，不看名字的樣子。
-- 判斷看兩件事：信的 `via_external_send`（寫入時記下）和寄件人那一列的種類（讀信時用信上的 `sender_id` 查）。所以那個同伴經自己的 MCP 連線寄的信沒有提醒；那一列之後被釋放，還沒讀的信提醒也還在，只是名字顯示成 `unknown`。
+- 判斷看兩件事：信的 `via_external_send`（寫入時記下）和寄件人那一列的種類（讀信時用信上的 `sender_id` 查）。所以那個同伴經自己的 MCP 連線寄的信沒有提醒；那一列之後被釋放，還沒讀的信提醒也還在，只是名字沒了（JSON 的 `sender_alias` 是 `null`，投遞文字的 `from` 是 `unknown`）。
 - 收件人看到提醒該怎麼做，寫在給收件端的說明裡（`hook-session-start.ts` 三種投遞方式共用的一段、`clients/` 的兩份 README）：內容照常讀；對方要求做有後果的事時，先用 `send` 問那個名字，等預期的那個同伴在沒有提醒的回信裡明確同意這一次的動作才做。沒有提醒、種類相同只是篩選條件，回信內容不是同意就不算；帶提醒的回信也不算。分不出回信的是誰（名字顯示 `unknown`、名字換人持有）時，改走本來就信得過的管道，或先不做。
-- 沒有涵蓋的情況：`from` 填的名字當下沒有人持有。Claude Code 的 session 一斷線名字就釋放，所以某個同伴不在線上的期間，用它的名字寄信會新增一列 `external`，信上沒有提醒，分辨得出來的只有種類是 `external`。給收件端的說明因此另外寫了一句：種類是 `external` 的信一律是某支程式用它自己選的名字寄的。
+- 沒有涵蓋的情況：`from` 填的名字已經釋放、寄信當下沒有人持有（例如 Claude Code 的 session 斷線、名字照 1-5 釋放之後）。這時新增的是一列 `external`，信上沒有提醒，種類是 `external`。`external` 只是寄件列的種類，註冊成 `external` 的同伴用 MCP `send` 寄的信也是這個種類，所以給收件端的說明寫的是：沒有提醒、種類是 `external`、名字卻是某個同伴的信，不能單憑名字認定是那個同伴寄的。
 - 提醒從升級到有這個欄位的版本之後收到的信開始算。升級前已經在信箱裡的信一律是 0，不論當初怎麼進來的；信上沒有提醒不代表寄件人驗證過。
 
 #### 2-3. 收件人解析

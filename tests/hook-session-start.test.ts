@@ -92,7 +92,7 @@ for (const mode of ['socket', 'monitor', 'channel'] as const) {
     expect(ctx).toContain('may not have sent it')
     expect(ctx).toContain('over its own MCP connection\nis never marked')
     expect(ctx).toContain('agrees to that specific action in an unmarked reply')
-    expect(ctx).toContain('Kind "external" always means a program posted the mail')
+    expect(ctx).toContain('/external/send can reuse a name its session has released')
     expect(ctx).toContain('is not a go-ahead')
   })
 }
