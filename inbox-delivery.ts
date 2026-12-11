@@ -14,7 +14,18 @@ export interface DeliveredMessage {
   created_at: string
   content: string
   is_broadcast: boolean
+  /** What the reader should know about whether `sender_alias` really sent this; absent when there is nothing to say. */
+  sender_notice?: string
 }
+
+/**
+ * Rides on mail posted to /external/send under the name of a registered
+ * session: the endpoint finds the sender by a name from the request and
+ * checks nothing. Free of the characters `attr` escapes, so it reads the
+ * same in JSON and in the tag.
+ */
+export const UNVERIFIED_SENDER_NOTICE =
+  'This message came through /external/send under the name of a registered session. Switchboard did not verify that the session sent it.'
 
 export interface InboxDelivery {
   alias: string
@@ -58,6 +69,7 @@ export function inboxDeliveryText(delivery: InboxDelivery): string {
       `at="${attr(message.created_at)}"`,
     ]
     if (message.is_broadcast) attrs.push('broadcast="true"')
+    if (message.sender_notice) attrs.push(`notice="${attr(message.sender_notice)}"`)
     return `<switchboard ${attrs.join(' ')}>\n${body(message.content)}\n</switchboard>`
   }).join('\n\n')
 }

@@ -28,6 +28,7 @@ export interface MessageRow {
   content: string
   created_at: string   // ISO 8601 UTC
   read_at: string | null
+  via_external_send: number  // 1 when it came in through POST /external/send
 }
 
 export interface StatusRow {

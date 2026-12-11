@@ -2,7 +2,7 @@ import { test, expect, beforeEach, afterEach } from 'bun:test'
 import { mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { parseInboxDeliveryLine } from '../inbox-delivery'
+import { inboxDeliveryText, parseInboxDeliveryLine, UNVERIFIED_SENDER_NOTICE } from '../inbox-delivery'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { startServer } from '../server'
@@ -1390,6 +1390,65 @@ async function postJson(url: string, body: unknown): Promise<Response> {
     body: JSON.stringify(body),
   })
 }
+
+test('mail posted to /external/send under a registered name says so; other names and the session itself do not', async () => {
+  const named = await makeClient('notice-named')
+  await named.callTool({ name: 'register', arguments: { role: 'notice-named', cc_session_id: 'cc-notice-named' } })
+  const recipient = await makeClient('notice-rcp')
+  await recipient.callTool({ name: 'register', arguments: { role: 'notice-rcp', cc_session_id: 'cc-notice-rcp' } })
+  const read = async () => toolJson(await recipient.callTool({ name: 'read_messages', arguments: {} })).messages
+
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-named', to: 'notice-rcp', message: 'typed the name of a registered session' })
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-clock', to: 'notice-rcp', message: 'a name nobody holds' })
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-clock', to: 'notice-rcp', message: 'the same outside name again' })
+  await postJson(EXTERNAL_SEND_URL, { from: 'office:notice-peer', to: 'notice-rcp', message: 'relayed from another machine' })
+  expect((await read()).map((m: any) => [m.sender_alias, m.sender_kind, m.sender_notice])).toEqual([
+    ['notice-named', 'claude_code', UNVERIFIED_SENDER_NOTICE],
+    ['notice-clock', 'external', undefined],
+    ['notice-clock', 'external', undefined],
+    ['office:notice-peer', 'external', undefined],
+  ])
+
+  await named.callTool({ name: 'send', arguments: { to: 'notice-rcp', message: 'sent by the session itself' } })
+  const own = await read()
+  expect(own.map((m: any) => m.sender_alias)).toEqual(['notice-named'])
+  expect(own[0]).not.toHaveProperty('sender_notice')
+
+  const registered = await postJson(REGISTER_URL, { alias: 'notice-ext', client_kind: 'external', client_session_id: 'notice-ext', cwd: '/workspace/notice' })
+  expect(registered.status).toBe(200)
+  const externalPeerId = (await registered.json()).session_id
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-ext', to: 'notice-rcp', message: 'a registered external peer' })
+  expect((await read()).map((m: any) => [m.sender_id, m.sender_kind, m.sender_notice])).toEqual([
+    [externalPeerId, 'external', undefined],
+  ])
+
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-named', to: 'notice-rcp', message: 'still unread when the session leaves' })
+  await named.close()
+  await new Promise((r) => setTimeout(r, 80))
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-named', to: 'notice-rcp', message: 'its name once nobody holds it' })
+  expect((await read()).map((m: any) => [m.sender_alias, m.sender_kind, m.sender_notice])).toEqual([
+    [null, 'claude_code', UNVERIFIED_SENDER_NOTICE],
+    ['notice-named', 'external', undefined],
+  ])
+
+  await recipient.close()
+})
+
+test('a wake carries the unverified-sender notice with the mail', async () => {
+  const named = await makeClient('notice-mon-snd')
+  await named.callTool({ name: 'register', arguments: { role: 'notice-mon-snd', cc_session_id: 'cc-notice-mon-snd' } })
+  const recipient = await makeClient('notice-mon-rcp')
+  await recipient.callTool({ name: 'register', arguments: { role: 'notice-mon-rcp', cc_session_id: 'cc-notice-mon-rcp' } })
+  await postJson(EXTERNAL_SEND_URL, { from: 'notice-mon-snd', to: 'notice-mon-rcp', message: 'knock' })
+
+  const { lines } = await collectLines(`${MONITOR_URL}?cc_session_id=cc-notice-mon-rcp`, (ls) => ls.length >= 1)
+  const delivery = parseInboxDeliveryLine(lines[0])!
+  expect(delivery.messages.map((m) => [m.sender_alias, m.sender_notice])).toEqual([['notice-mon-snd', UNVERIFIED_SENDER_NOTICE]])
+  expect(inboxDeliveryText(delivery)).toContain(` notice="${UNVERIFIED_SENDER_NOTICE}">\nknock\n</switchboard>`)
+
+  await named.close()
+  await recipient.close()
+})
 
 test('HTTP register upserts active and released peer sessions with increasing generation', async () => {
   const firstResp = await postJson(REGISTER_URL, {

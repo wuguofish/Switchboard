@@ -32,7 +32,7 @@ Claude Code 2.1.224 起，同一台機器上 Claude Code 之間可以用原生�
 | 資料結構 | 用途 | 主要欄位 |
 |---|---|---|
 | `sessions` 表 | 每個同伴一列（查詢／寫入對象） | `id`(主鍵)、`alias`(名字)、`client_kind`(種類)、`client_session_id`(同伴在自己那一側的編號)、`cwd`(工作目錄)、`created_at`、`last_activity`(最近動作)、`last_seen_at`(最近報到)、`generation`(世代)、`owner_token`(擁有者)、`owner_seen_at`(擁有者最近報到)、`released_at`(釋放時間) |
-| `messages` 表 | 每封信一列 | `id`、`sender_id`(寄件人的列)、`recipient_id`(收件人的列)、`broadcast_id`(廣播編號)、`reply_to`、`content`(內容)、`created_at`、`read_at`(已讀時間) |
+| `messages` 表 | 每封信一列 | `id`、`sender_id`(寄件人的列)、`recipient_id`(收件人的列)、`broadcast_id`(廣播編號)、`reply_to`、`content`(內容)、`created_at`、`read_at`(已讀時間)、`via_external_send`(是不是經 `/external/send` 進來的，1 或 0) |
 | `session_status` 表 | 每個名字一句狀態 | `alias`(主鍵)、`status`、`updated_at`、`last_seen_at`(這個名字最後一次有人用的時間) |
 | `ConnectionRegistry`（記憶體） | 哪些列目前有 MCP 連線 | `sessions.id` → 推送通知的函式 |
 | `UnreadWaiterRegistry`（記憶體） | 哪些列目前有人掛著 `/poll` 或 `/monitor` 在等 | `sessions.id`、`client_kind`、`client_session_id`、選用的 `owner_token` 與 `generation` |
@@ -387,6 +387,13 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 - 有啟用中的列叫這個名字：用那一列當寄件人，並更新它的 `last_activity`。**不檢查那一列是哪一種、是誰註冊的。**
 - 沒有：新增一列，種類為 `external`，沒有 identity。
 - 請求沒帶 `from`，或是空白：當成 `codex`。
+- 不論是哪一種，這封信都記成 `via_external_send = 1`。
+- 用到的列種類不是 `external` 時，也就是 `from` 填到一個已註冊同伴正在用的名字，收件人讀到這封信會多一句提醒（`sender_notice`），原文固定為：`This message came through /external/send under the name of a registered session. Switchboard did not verify that the session sent it.`。這封信顯示的名字和種類都是那個同伴的，但 Switchboard 沒有驗證是不是它寄的。
+- 用到的列是 `external` 時沒有提醒：排程用的名字、另一台機器經 line-gateway 寄來的 `<peer>:<alias>`、第一次出現的名字、用 `/register` 註冊成 `external` 的同伴都是這種，信上的種類就寫著 `external`。這些寄件人不擋也不提醒，避免打亂既有的協作。判斷只看列的種類，不看名字的樣子。
+- 判斷看兩件事：信的 `via_external_send`（寫入時記下）和寄件人那一列的種類（讀信時用信上的 `sender_id` 查）。所以那個同伴經自己的 MCP 連線寄的信沒有提醒；那一列之後被釋放，還沒讀的信提醒也還在，只是名字沒了（JSON 的 `sender_alias` 是 `null`，投遞文字的 `from` 是 `unknown`）。
+- 收件人看到提醒該怎麼做，寫在給收件端的說明裡（`hook-session-start.ts` 三種投遞方式共用的一段、`clients/` 的兩份 README）：內容照常讀；對方要求做有後果的事時，先用 `send` 問那個名字，等預期的那個同伴在沒有提醒的回信裡明確同意這一次的動作才做。沒有提醒、種類相同只是篩選條件，回信內容不是同意就不算；帶提醒的回信也不算。分不出回信的是誰（名字顯示 `unknown`、名字換人持有）時，改走本來就信得過的管道，或先不做。
+- 沒有涵蓋的情況：`from` 填的名字已經釋放、寄信當下沒有人持有（例如 Claude Code 的 session 斷線、名字照 1-5 釋放之後）。這時新增的是一列 `external`，信上沒有提醒，種類是 `external`。`external` 只是寄件列的種類，註冊成 `external` 的同伴用 MCP `send` 寄的信也是這個種類，所以給收件端的說明寫的是：沒有提醒、種類是 `external`、名字卻是某個同伴的信，不能單憑名字認定是那個同伴寄的。
+- 提醒從升級到有這個欄位的版本之後收到的信開始算。升級前已經在信箱裡的信一律是 0，不論當初怎麼進來的；信上沒有提醒不代表寄件人驗證過。
 
 #### 2-3. 收件人解析
 
@@ -473,7 +480,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 </switchboard>
 ```
 
-- 廣播的信多一個屬性 `broadcast="true"`。寄件人沒有名字時 `from` 為 `unknown`。屬性值裡的 `&`、`"`、`<`、`>` 寫成 `&amp;`、`&quot;`、`&lt;`、`&gt;`。
+- 廣播的信多一個屬性 `broadcast="true"`。2-2 說的那種信（經 `/external/send` 進來、`from` 填到已註冊同伴的名字）多一個屬性 `notice="…"`，值是 2-2 的那句提醒；它在開頭標籤上，信的內容改不到。寄件人沒有名字時 `from` 為 `unknown`。屬性值裡的 `&`、`"`、`<`、`>` 寫成 `&amp;`、`&quot;`、`&lt;`、`&gt;`。
 - 收件端只能從標籤認寄件人，所以信的內容裡出現 `switchboard` 的開頭或結尾標籤（不分大小寫，`<`、`/` 後面有空白也算；`<switchboard-status>` 這類別的元素不算）時，開頭的 `<` 寫成 `&lt;`，內容就沒辦法結束自己的標籤、再接一個假的。其餘內容照原樣。資料庫存的、`read_messages` 回的都是原文，只有這段文字會改寫。Codex 與 OpenCode 被叫醒時收到的是同一段文字。
 
 #### 3-4. `GET /poll`
@@ -502,7 +509,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 | `inbox <JSON>` | 連上時已有未讀信，或之後每次有新信。送出時把這些信標成已讀 |
 | `heartbeat <時間>` | 每隔 `heartbeat_secs` 沒有信時送一行，時間格式同 3-3 |
 
-- `inbox` 的 JSON：`{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast}]}`。
+- `inbox` 的 JSON：`{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, sender_notice?}]}`。`sender_notice` 只在 2-2 說的那種信上出現。
 - 每 240 秒另外送一個不換行的空白字元，只為了不讓連線被閒置逾時切斷，不構成一行。
 - 掛著 `/monitor` 的列在 1-6 的判斷中算「有人掛著等」。
 
@@ -551,7 +558,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 - 回傳目前所有未讀信，同時全部標成已讀。再呼叫一次只會拿到之後新到的信。
 - 已經由 inbox socket 或 `/monitor` 交付的信在交付時就標成已讀，不會再出現在這裡。
-- 每封信的欄位：`id`、`sender_id`、`sender_alias`、`sender_kind`、`reply_to`、`content`、`created_at`（台北時間）、`is_broadcast`。
+- 每封信的欄位：`id`、`sender_id`、`sender_alias`、`sender_kind`、`reply_to`、`content`、`created_at`（台北時間）、`is_broadcast`；經 `/external/send` 進來、`from` 填到已註冊同伴名字的信多一個 `sender_notice`（2-2）。
 - `sender_alias` 是讀信當下寄件人列上的名字。寄件人改過名時是新名字，已釋放時是 NULL。
 
 #### 4-3. 失敗處理
@@ -636,7 +643,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 | 編號 | 缺口 | 目前的影響 |
 |---|---|---|
-| G1 | 沒有 MCP 連線的同伴，沒有「用自己的身分寄信」的端點 | 註冊、等信、讀信都會驗 identity 與 `generation`，寄信卻只有 `/external/send`，靠 `from` 的名字找寄件人。任何程式填任何名字都會被接受，包括別人正在用的名字 |
+| G1 | 沒有 MCP 連線的同伴，沒有「用自己的身分寄信」的端點 | 註冊、等信、讀信都會驗 identity 與 `generation`，寄信卻只有 `/external/send`，靠 `from` 的名字找寄件人。任何程式填任何名字都會被接受，包括別人正在用的名字。不擋的理由是避免誤擋；填到已註冊同伴的名字時，收件人從信上的提醒（2-2）知道這封信不一定是那個同伴寄的 |
 | G2 | `/external/send` 沒帶 `from` 時用 `codex` | 特定產品的名字寫成預設值 |
 | G3 | 只有 Claude Code、Codex、OpenCode 會被 Switchboard 主動叫醒 | 其他產品要自己養一支程式掛著 `/poll` |
 | G4 | `/monitor` 只認 `claude_code` | 其他種類的同伴不能用串流拿信的內容 |

@@ -26,13 +26,13 @@ import { toTaipeiISOString, toTaipeiHeartbeatString } from './time'
 import { startRetentionLoop } from './retention'
 import { UnreadWaiterRegistry } from './waiters'
 import { crossSessionInboundSetting, inboxWakeText, wakeInboxSocket } from './inbox-socket'
-import { inboxDeliveryLine, inboxDeliveryText, type InboxDelivery } from './inbox-delivery'
+import { inboxDeliveryLine, inboxDeliveryText, UNVERIFIED_SENDER_NOTICE, type InboxDelivery } from './inbox-delivery'
 import { isProcessAlive, readSessionRecords, sessionNameFor } from './session-names'
 import { peerPidForClientPort } from './peer-pid'
 import { connectCodexAppServer, type CodexAppServer } from './codex-app-server'
 import { connectOpencodeService, opencodeTitleAsName, type OpencodeServer } from './opencode-server'
 import { defaultSessionsDir } from './inbox-socket'
-import type { BroadcastScope, ClientKind, SessionRow } from './types'
+import type { BroadcastScope, ClientKind, MessageRow, SessionRow } from './types'
 import { isSessionOnline } from './online'
 
 export interface ServerHandle {
@@ -464,8 +464,21 @@ export async function startServer(opts: {
         content: message.content,
         created_at: toTaipeiISOString(message.created_at),
         is_broadcast: message.broadcast_id !== null,
+        ...senderNotice(message, sender),
       }
     })
+  }
+
+  /**
+   * The notice a message carries to its reader, as the field to spread into
+   * it; empty when it carries none. Mail posted to /external/send carries it
+   * when the name it gave was a registered session's, so it shows under that
+   * session's name and kind. A name of its own gets an `external` row, and
+   * that kind already says where the mail came from.
+   */
+  function senderNotice(message: MessageRow, sender: SessionRow | null): { sender_notice?: string } {
+    const underRegisteredName = message.via_external_send === 1 && sender !== null && sender.client_kind !== 'external'
+    return underRegisteredName ? { sender_notice: UNVERIFIED_SENDER_NOTICE } : {}
   }
 
   /**
@@ -488,6 +501,7 @@ export async function startServer(opts: {
           created_at: toTaipeiHeartbeatString(message.created_at),
           content: message.content,
           is_broadcast: message.broadcast_id !== null,
+          ...senderNotice(message, sender),
         }
       }),
     }
@@ -751,6 +765,7 @@ export async function startServer(opts: {
         recipient_id: targetId,
         broadcast_id: null,
         content: message,
+        via_external_send: true,
       })
       const sender = findSessionById(db, senderId)
       const pushed = registry.pushNotification(targetId, {

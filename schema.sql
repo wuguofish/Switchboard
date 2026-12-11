@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS messages (
     content       TEXT NOT NULL,
     created_at    TEXT NOT NULL,
     read_at       TEXT,
+    -- 1 when the mail came in through POST /external/send, where the sender
+    -- is whatever name the caller typed.
+    via_external_send INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (sender_id)    REFERENCES sessions(id),
     FOREIGN KEY (recipient_id) REFERENCES sessions(id)
 );
