@@ -319,7 +319,7 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   `code: "stale_generation"` or `code: "owner_mismatch"` — clients must treat
   these as "stop waking", never as "endpoint unavailable".
 - `GET /poll?client_kind=<kind>&client_session_id=<id>&timeout_s=<1..250>` —
-  canonical long-poll for unread mail. Every call also renews the caller's
+  canonical long-poll for unread mail; `<kind>` is `claude_code`, `codex` or `external`. Every call also renews the caller's
   lease (`last_seen_at`). The legacy form `?cc_session_id=<uuid>` remains
   supported as an alias for `client_kind=claude_code`. Optional
   `&owner_token=<t>&generation=<g>` (must appear together) makes the poll

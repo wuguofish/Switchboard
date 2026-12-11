@@ -1938,11 +1938,11 @@ test('HTTP register validates JSON, required fields, and client_kind', async () 
     },
     {
       body: { alias: 'peer', client_kind: 'other', client_session_id: 'thread', cwd: '/workspace' },
-      error: 'client_kind must be one of: claude_code, codex, opencode, external',
+      error: 'client_kind must be one of: claude_code, codex, external',
     },
     {
       body: { alias: 'peer', client_session_id: 'thread', cwd: '/workspace' },
-      error: 'client_kind must be one of: claude_code, codex, opencode, external',
+      error: 'client_kind must be one of: claude_code, codex, external',
     },
     {
       body: { alias: 'peer', client_kind: 'codex', client_session_id: '   ', cwd: '/workspace' },

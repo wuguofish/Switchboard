@@ -69,7 +69,7 @@ const OPENCODE_KIND_IN_ARGUMENTS =
   'client_kind "opencode" is not accepted here: OpenCode names its session in _meta itself; call register() without client_kind'
 /** The kinds an MCP register call may name; an OpenCode session is known by its _meta instead. */
 const MCP_REGISTER_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter((kind) => kind !== 'opencode')
-/** The kinds HTTP /register and /poll serve: an OpenCode session registers and is woken over MCP only. */
+/** The kinds HTTP /register and /poll serve: an OpenCode session registers over MCP and is woken through its background service. */
 const HTTP_PEER_KINDS: readonly ClientKind[] = MCP_REGISTER_KINDS
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }> }
@@ -121,13 +121,7 @@ function requireJsonObject(body: unknown): Record<string, unknown> {
 }
 
 function requireHttpPeerKind(body: Record<string, unknown>): ClientKind {
-  const kind = requireClientKind(body)
-  if (!HTTP_PEER_KINDS.includes(kind)) {
-    throw new RequestValidationError(
-      `client_kind must be one of: ${HTTP_PEER_KINDS.join(', ')}`,
-    )
-  }
-  return kind
+  return requireClientKind(body, HTTP_PEER_KINDS)
 }
 
 function requireNonEmptyString(
@@ -143,11 +137,14 @@ function requireNonEmptyString(
   return value.trim()
 }
 
-function requireClientKind(body: Record<string, unknown>): ClientKind {
+function requireClientKind(
+  body: Record<string, unknown>,
+  accepted: readonly ClientKind[] = CLIENT_KINDS,
+): ClientKind {
   const value = body.client_kind
-  if (typeof value !== 'string' || !CLIENT_KINDS.includes(value as ClientKind)) {
+  if (typeof value !== 'string' || !accepted.includes(value as ClientKind)) {
     throw new RequestValidationError(
-      `client_kind must be one of: ${CLIENT_KINDS.join(', ')}`,
+      `client_kind must be one of: ${accepted.join(', ')}`,
     )
   }
   return value as ClientKind
