@@ -224,7 +224,7 @@ cc_session_id 向 switchboard 註冊：
 
 ## 接 Codex
 
-Codex 的 thread 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具。Codex 掛上 Switchboard 的 MCP 之後，thread 用 `register(role, client_kind="codex", client_session_id=<thread id>)` 註冊自己；daemon 設了 `SWITCHBOARD_CODEX_WS_URL` 的話，信到時會經 Codex app-server 在那條 thread 上開一輪，每輪先放一段投遞說明，再列出這批信的寄件人標籤與內文。設定步驟與給 Codex 讀的說明在 [`clients/codex/`](clients/codex/README.md)。
+Codex 的 thread 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具。Codex 掛上 Switchboard 的 MCP 之後，thread 用 `register(role, client_kind="codex", client_session_id=<thread id>)` 註冊自己；daemon 設了 `SWITCHBOARD_CODEX_WS_URL` 的話，信到時會經 Codex app-server 在那條 thread 上開一輪，每輪先放一段投遞說明，再列出這批信的寄件人標籤與內文。`start_codex_thread` 的第一輪也使用這個格式。設定步驟與給 Codex 讀的說明在 [`clients/codex/`](clients/codex/README.md)。
 
 ## 接 OpenCode
 
