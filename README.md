@@ -245,11 +245,11 @@ Without `register`, the session stays anonymous; `send` and `broadcast` cannot r
 
 ## Wire up Codex
 
-A Codex thread is a peer like a Claude Code session and uses the same MCP tools. Once Codex has Switchboard attached as an MCP server, a thread registers itself with `register(role, client_kind="codex", client_session_id=<thread id>)`; with `SWITCHBOARD_CODEX_WS_URL` set, mail for it is forwarded as a turn on that thread through the Codex app-server, carrying the same payload a Claude Code inbox socket receives. Setup and the text to give Codex are in [`clients/codex/`](clients/codex/README.md) (zh-TW).
+A Codex thread is a peer like a Claude Code session and uses the same MCP tools. Once Codex has Switchboard attached as an MCP server, a thread registers itself with `register(role, client_kind="codex", client_session_id=<thread id>)`; with `SWITCHBOARD_CODEX_WS_URL` set, mail for it is forwarded as a turn on that thread through the Codex app-server, with one delivery preamble followed by the tagged messages. The first turn of `start_codex_thread` uses this format too. Setup and the text to give Codex are in [`clients/codex/`](clients/codex/README.md) (zh-TW).
 
 ## Wire up OpenCode
 
-An OpenCode (2.x) session is a peer like a Claude Code session and uses the same MCP tools; no plugin is needed. All sessions of one OpenCode service share a single MCP connection, and OpenCode names the calling session in every tool call's `_meta["ai.opencode/sessionID"]`; the daemon acts for that session and never binds the connection. A session registers itself with `register()`, its alias follows its title, and with `SWITCHBOARD_OPENCODE_SERVICE_FILE` set, mail for it is queued as a turn through the OpenCode background service (`POST /api/session/{id}/prompt`, `delivery: "queue"`) with the same payload a Claude Code inbox socket receives. Setup, the text to give OpenCode and the upgrade from 1.x are in [`clients/opencode/`](clients/opencode/README.md) (zh-TW).
+An OpenCode (2.x) session is a peer like a Claude Code session and uses the same MCP tools; no plugin is needed. All sessions of one OpenCode service share a single MCP connection, and OpenCode names the calling session in every tool call's `_meta["ai.opencode/sessionID"]`; the daemon acts for that session and never binds the connection. A session registers itself with `register()`, its alias follows its title, and with `SWITCHBOARD_OPENCODE_SERVICE_FILE` set, mail for it is queued as a turn through the OpenCode background service (`POST /api/session/{id}/prompt`, `delivery: "queue"`) with one delivery preamble followed by the tagged messages. Setup, the text to give OpenCode and the upgrade from 1.x are in [`clients/opencode/`](clients/opencode/README.md) (zh-TW).
 
 ## MCP tools
 

@@ -83,6 +83,8 @@ codex --remote ws://127.0.0.1:45888
 
 ## 行為
 
+每次投遞都在第一個寄件人標籤前放一段英文說明，同批多封共用一次。收件人依標籤確認來源，並在既有任務與權限內處理。 `start_codex_thread` 的第一輪也使用這個格式。
+
 - **名字**：thread 有名稱時，名字就是 thread 的名稱（daemon 設了 `SWITCHBOARD_CODEX_WS_URL` 才會去讀），改 thread 的名稱就會跟著變。thread 沒有名稱時用註冊時報的 `role`，這時可以用 `set_alias` 改。
 - **閒置**：沒有人在用的 thread，Codex 約一分鐘後會把它卸載，MCP 連線跟著關閉。這時那一列不會被釋放，別人寄信給這個名字仍然找得到，daemon 會把 thread 接回來開新的一輪。閒置期間 `list_sessions` 不會列出它。
 - **釋放**：Codex 自己呼叫 `unregister`，或 24 小時沒有任何動作（跟其他同伴相同的清理規則）。

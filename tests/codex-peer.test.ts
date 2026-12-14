@@ -203,7 +203,7 @@ test('mail to a codex peer starts a turn carrying the mail', async () => {
   expect(delivering.map((request) => request.method).slice(0, 2)).toEqual(['thread/resume', 'turn/start'])
   expect(delivering[0].params.threadId).toBe('thread-woken')
   expect(turnTexts()).toHaveLength(1)
-  expect(turnTexts()[0]).toMatch(/^<switchboard from="claude-waker" kind="claude_code" at="[^"]+">\nplease look at this\n<\/switchboard>$/)
+  expect(turnTexts()[0]).toMatch(/^Switchboard delivered the mail below\. [^\n]+\n\n<switchboard from="claude-waker" kind="claude_code" at="[^"]+">\nplease look at this\n<\/switchboard>$/)
   await claude.close()
 })
 
@@ -244,7 +244,10 @@ test('more mail during a turn goes into the same thread without waiting', async 
   await call(claude, 'send', { to: 'codex-busy', message: 'first' })
   await call(claude, 'send', { to: 'codex-busy', message: 'second' })
 
-  expect(turnTexts().map((text) => text.split('\n')[1])).toEqual(['first', 'second'])
+  expect(turnTexts()).toEqual([
+    expect.stringMatching(/^Switchboard delivered the mail below\. [^\n]+\n\n<switchboard [^>]+>\nfirst\n<\/switchboard>$/),
+    expect.stringMatching(/^Switchboard delivered the mail below\. [^\n]+\n\n<switchboard [^>]+>\nsecond\n<\/switchboard>$/),
+  ])
   await claude.close()
 })
 
@@ -325,7 +328,7 @@ test('start_codex_thread opens a thread and starts its first turn with the messa
   expect(fake.requests[0]).toEqual({ method: 'thread/start', params: { approvalPolicy: 'never', cwd: '/workspace/job' } })
   expect(fake.requests[1].method).toBe('turn/start')
   expect(fake.requests[1].params.threadId).toBe(started.thread_id)
-  expect(turnTexts()[0]).toMatch(/^<switchboard from="claude-opener" kind="claude_code" at="[^"]+">\nplease start on this\n<\/switchboard>$/)
+  expect(turnTexts()[0]).toMatch(/^Switchboard delivered the mail below\. [^\n]+\n\n<switchboard from="claude-opener" kind="claude_code" at="[^"]+">\nplease start on this\n<\/switchboard>$/)
   await claude.close()
 })
 

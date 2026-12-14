@@ -1,5 +1,5 @@
 import { test, expect, beforeEach, afterEach } from 'bun:test'
-import { mkdtempSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { inboxDeliveryText, parseInboxDeliveryLine, UNVERIFIED_SENDER_NOTICE } from '../inbox-delivery'
@@ -44,6 +44,37 @@ async function makeClient(name: string): Promise<Client & { close(): Promise<voi
   }
   return client as Client & { close(): Promise<void> }
 }
+
+test('a Claude Code inbox socket receives the tagged mail without a delivery preamble', async () => {
+  await handle.stop()
+  const claudeHome = mkdtempSync(join(tmpdir(), 'sb-cc-'))
+  const socketDir = join(claudeHome, 'sessions')
+  mkdirSync(socketDir)
+  const socketPath = join(claudeHome, 'inbox.sock')
+  writeFileSync(join(socketDir, '4242.json'), JSON.stringify({
+    pid: 4242, sessionId: 'cc-socket', name: 'socket-peer', peerProtocol: 1, messagingSocketPath: socketPath,
+  }))
+  let received = ''
+  const listener = Bun.listen({ unix: socketPath, socket: { data(_socket, chunk) { received += chunk.toString() } } })
+  const previous = process.env.SWITCHBOARD_CLAUDE_DIR
+  process.env.SWITCHBOARD_CLAUDE_DIR = claudeHome
+  try {
+    handle = await startServer({ port: TEST_PORT, dbPath: ':memory:', sessionsDir: socketDir, deliverContentOverSocket: true })
+    const recipient = await makeClient('socket-peer')
+    const sender = await makeClient('socket-sender')
+    await recipient.callTool({ name: 'register', arguments: { cc_session_id: 'cc-socket' } })
+    await sender.callTool({ name: 'register', arguments: { role: 'socket-sender' } })
+    await sender.callTool({ name: 'send', arguments: { to: 'socket-peer', message: 'hello' } })
+    for (let i = 0; i < 50 && !received.endsWith('\n'); i++) await Bun.sleep(10)
+    expect(JSON.parse(received).message.content).toMatch(/^<switchboard from="socket-sender" kind="claude_code" at="[^"]+">\nhello\n<\/switchboard>$/)
+    await sender.close()
+    await recipient.close()
+  } finally {
+    listener.stop()
+    if (previous === undefined) delete process.env.SWITCHBOARD_CLAUDE_DIR
+    else process.env.SWITCHBOARD_CLAUDE_DIR = previous
+  }
+})
 
 test('register returns session_id and anonymous flag', async () => {
   const client = await makeClient('test-client-1')

@@ -381,7 +381,7 @@ test('mail is queued as a turn carrying it, and the session answers as itself', 
   expect(fake.unauthorized).toBe(0)
   expect(fake.prompts).toHaveLength(1)
   expect(fake.prompts[0]).toMatchObject({ sessionId: 'ses-woken', delivery: 'queue' })
-  expect(fake.prompts[0].text).toMatch(/^<switchboard from="claude-waker" kind="claude_code" at="[^"]+">\nplease look at this\n<\/switchboard>$/)
+  expect(fake.prompts[0].text).toMatch(/^Switchboard delivered the mail below\. [^\n]+\n\n<switchboard from="claude-waker" kind="claude_code" at="[^"]+">\nplease look at this\n<\/switchboard>$/)
   expect((await asSession(service, 'ses-woken', 'read_messages')).messages).toEqual([])
 
   await asSession(service, 'ses-woken', 'send', { to: 'claude-waker', message: 'on it' })

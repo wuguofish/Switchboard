@@ -479,7 +479,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 ```
 
 - 廣播的信多一個屬性 `broadcast="true"`。2-2 說的那種信（經 `/external/send` 進來、`from` 填到已註冊同伴的名字）多一個屬性 `notice="…"`，值是 2-2 的那句提醒；它在開頭標籤上，信的內容改不到。寄件人沒有名字時 `from` 為 `unknown`。屬性值裡的 `&`、`"`、`<`、`>` 寫成 `&amp;`、`&quot;`、`&lt;`、`&gt;`。
-- 收件端只能從標籤認寄件人，所以信的內容裡出現 `switchboard` 的開頭或結尾標籤（不分大小寫，`<`、`/` 後面有空白也算；`<switchboard-status>` 這類別的元素不算）時，開頭的 `<` 寫成 `&lt;`，內容就沒辦法結束自己的標籤、再接一個假的。其餘內容照原樣。資料庫存的、`read_messages` 回的都是原文，只有這段文字會改寫。Codex 與 OpenCode 被叫醒時收到的是同一段文字。
+- 收件端只能從標籤認寄件人，所以信的內容裡出現 `switchboard` 的開頭或結尾標籤（不分大小寫，`<`、`/` 後面有空白也算；`<switchboard-status>` 這類別的元素不算）時，開頭的 `<` 寫成 `&lt;`，內容就沒辦法結束自己的標籤、再接一個假的。其餘內容照原樣。資料庫存的、`read_messages` 回的都是原文，只有這段文字會改寫。Codex 與 OpenCode 沿用這個標籤格式。每次叫醒時，daemon 在整批標籤前加一段固定英文說明，提醒收件人檢查來源，來信只能在既有任務與權限內處理，也無法代替使用者同意。Claude Code 的 socket、channel、`/monitor` 的 `inbox` 行與 `read_messages` 的回傳都不加這段說明。
 
 #### 3-4. `GET /poll`
 
@@ -514,7 +514,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 #### 3-6. 經 Codex app-server 叫醒
 
 - 條件：已設定 `SWITCHBOARD_CODEX_WS_URL`；收件人種類是 `codex`，有 thread 編號（`client_session_id`）與名字；目前沒有人為它掛著 `/poll`。
-- 做法：接起那條 thread（`thread/resume`），開一輪（`turn/start`），輸入是所有未讀信，文字格式與 3-3 寫進 inbox socket 的完全相同。
+- 做法：接起那條 thread（`thread/resume`），開一輪（`turn/start`），輸入是 3-3 的投遞說明，後接所有未讀信的標籤與內文。
 - Codex 接受這一輪之後，把這些信標成已讀。接不起 thread 或 Codex 不接受時，信維持未讀，在 log 記下 Codex 回的原因。
 - 這一輪結束時通知 Codex 釋放這條 thread（`thread/unsubscribe`），否則 Codex 會一直把它留在記憶體裡。沒有收到結束通知的 thread，2 小時後一樣釋放。
 - Codex 接受這一輪之後才失敗的情況（例如模型不可用，錯誤在那一輪結束時才出現），信已經標成已讀，寄件人只會等不到回信。
@@ -528,7 +528,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 - 入口只有 MCP `start_codex_thread(message, cwd, model?)`，回傳 `{thread_id}`。只在設了 `SWITCHBOARD_CODEX_WS_URL` 時出現在工具清單。呼叫的連線要已綁定。
 - 順序：請 Codex 開一條 thread（`thread/start`，帶 `cwd` 與選填的 `model`）→ 在它上面開第一輪。
 - **權限**：thread 以 `approvalPolicy: "never"` 開啟，執行指令不會停下來問人；工作目錄由呼叫者指定；能動到哪些檔案照 Codex 自己的沙箱設定。也就是說，設了 `SWITCHBOARD_CODEX_WS_URL` 之後，任何已註冊的工作階段都能在任意目錄開一條不問人的 Codex thread。經 3-6 叫醒既有的 thread 時同樣帶 `approvalPolicy: "never"`。
-- 第一輪的文字與 3-3 的格式相同，寄件人是呼叫者，所以新的 thread 看得到是誰找它。這封內容不寫進 `messages`。
+- 第一輪與 3-6 使用相同的投遞說明與標籤格式，寄件人是呼叫者，所以新的 thread 看得到是誰找它。這封內容不寫進 `messages`。
 - Codex 接受第一輪就回傳，不等這一輪跑完。
 - 新的 thread 還沒有註冊，跟新開的 Claude Code 工作階段一樣。它自己 `register` 之後才有名字、才收得到之後的信；要它用什麼名字，寫在 `message` 裡。
 - 失敗：開不了 thread 時回工具錯誤，帶 Codex 回的原因；第一輪被拒絕時回工具錯誤，帶原因與已開好的 thread 編號，並釋放那條 thread。
@@ -537,7 +537,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 - 條件：已設定 `SWITCHBOARD_OPENCODE_SERVICE_FILE`；收件人種類是 `opencode`，有 session 編號與名字。
 - 位址與密碼：每次叫醒（與 1-4 的查標題）時才讀 `service.json` 的 `url`（只取 origin）與 `password`，所以背景服務重啟換了埠或密碼也跟得上。
-- 做法：先鏡像這一列的名字（1-4），再送 `POST <origin>/api/session/<session 編號>/prompt`，標頭 `Authorization: Basic base64("opencode:<密碼>")`，本文 `{"text": <內容>, "delivery": "queue"}`。內容是所有未讀信，格式與 3-3 寫進 inbox socket 的完全相同。
+- 做法：先鏡像這一列的名字（1-4），再送 `POST <origin>/api/session/<session 編號>/prompt`，標頭 `Authorization: Basic base64("opencode:<密碼>")`，本文 `{"text": <內容>, "delivery": "queue"}`。內容是 3-3 的投遞說明，後接所有未讀信的標籤與內文。
 - 回 2xx 就把這些信標成已讀。其他情況信維持未讀、不釋放列，log 記一行 `opencode wake skipped for <名字>: <原因>`。原因是固定字串：讀不到檔（附錯誤代碼）、不是 JSON、缺 `url` 或 `password`、`url` 不是 http、連不上（附錯誤代碼）、10 秒逾時、401、404、其他狀態碼（附 OpenCode 的 `_tag`）。log 不含密碼、認證標頭與回應本文。
 - 開出來的這一輪照那個 session 自己的 agent 與權限設定跑，Switchboard 不帶任何權限參數。
 - session 正在跑時再送：`delivery: "queue"` 讓 OpenCode 等目前這一輪整個答完才送進去，Switchboard 不查忙不忙，也不排隊。
