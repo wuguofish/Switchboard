@@ -1560,11 +1560,11 @@ test('HTTP register and poll do not serve the opencode kind', async () => {
     cwd: '/workspace/oc',
   })
   expect(register.status).toBe(400)
-  expect((await register.json()).error).toBe('client_kind must be one of: claude_code, codex, external')
+  expect((await register.json()).error).toBe('client_kind must be one of: claude_code, codex, antigravity, external')
 
   const poll = await fetch(`${POLL_URL}?client_kind=opencode&client_session_id=oc-session-1&timeout_s=1`)
   expect(poll.status).toBe(400)
-  expect(await poll.text()).toBe('Invalid client_kind; expected one of: claude_code, codex, external')
+  expect(await poll.text()).toBe('Invalid client_kind; expected one of: claude_code, codex, antigravity, external')
 })
 
 test('HTTP register owner CAS acquires, renews, and takes over an expired lease', async () => {
@@ -2047,11 +2047,11 @@ test('HTTP register validates JSON, required fields, and client_kind', async () 
     },
     {
       body: { alias: 'peer', client_kind: 'other', client_session_id: 'thread', cwd: '/workspace' },
-      error: 'client_kind must be one of: claude_code, codex, external',
+      error: 'client_kind must be one of: claude_code, codex, antigravity, external',
     },
     {
       body: { alias: 'peer', client_session_id: 'thread', cwd: '/workspace' },
-      error: 'client_kind must be one of: claude_code, codex, external',
+      error: 'client_kind must be one of: claude_code, codex, antigravity, external',
     },
     {
       body: { alias: 'peer', client_kind: 'codex', client_session_id: '   ', cwd: '/workspace' },
@@ -2082,7 +2082,7 @@ test('HTTP unregister validates identity and generation fields', async () => {
   const invalidCases: Array<{ body: unknown; error: string }> = [
     {
       body: { client_kind: 'other', client_session_id: 'thread', generation: 1 },
-      error: 'client_kind must be one of: claude_code, codex, opencode, external',
+      error: 'client_kind must be one of: claude_code, codex, opencode, antigravity, external',
     },
     {
       body: { client_kind: 'codex', client_session_id: '', generation: 1 },
@@ -2117,7 +2117,7 @@ test('HTTP message read validates identity and generation fields', async () => {
   const invalidCases: Array<{ body: unknown; error: string }> = [
     {
       body: { client_kind: 'other', client_session_id: 'thread', generation: 1 },
-      error: 'client_kind must be one of: claude_code, codex, opencode, external',
+      error: 'client_kind must be one of: claude_code, codex, opencode, antigravity, external',
     },
     {
       body: { client_kind: 'codex', client_session_id: '', generation: 1 },

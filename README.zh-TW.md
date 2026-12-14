@@ -8,7 +8,7 @@
 
 Claude Code 2.1.224 起原生就有跨 session 傳訊（`ListAgents` / `SendMessage`），同一台機器上 Claude Code 之間對話已經不需要 Switchboard。Switchboard 負責原生管道沒有覆蓋的部分：
 
-- **非 Claude Code 的同伴**——Codex、OpenCode，或任何能 `POST /register` 的東西
+- **非 Claude Code 的同伴**——Codex、OpenCode、Antigravity，或任何能 `POST /register` 的東西
 - **廣播**，一次送給所有已註冊的 session
 - **讓那些同伴找得到你**——只要你的名字在別人的收件名單上，就算自己從不寄信也需要這裡的門牌
 - **另一台機器上的 session**——`send` 給 `<peer>:<alias>` 會經由本機的 line-gateway 送過去；要讓對面找得到你，也需要這裡的門牌
@@ -236,7 +236,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
 
 | 工具 | 參數 | 回傳 |
 |------|------|------|
-| `register` | `role?`、`cc_session_id?`、`client_kind?`、`client_session_id?` | `{session_id, alias, anonymous}`——帶 `cc_session_id` 時，session 有名字就以 session 名字為別名；`role` 只是沒名字前的暫用名。`client_kind` 與 `client_session_id` 一起給時：`codex` 是 Codex thread 註冊自己（第一次要帶 `role`）；`opencode` 以外的種類是認領已經用 HTTP 註冊的列。OpenCode session 兩個都不帶：OpenCode 在 `_meta` 帶上 session，名字跟著標題 |
+| `register` | `role?`、`cc_session_id?`、`client_kind?`、`client_session_id?` | `{session_id, alias, anonymous}`——帶 `cc_session_id` 時，session 有名字就以 session 名字為別名；`role` 只是沒名字前的暫用名。`client_kind` 與 `client_session_id` 一起給時：`codex` 是 Codex thread 註冊自己（第一次要帶 `role`）；`opencode` 與 `antigravity` 以外的種類是認領已經用 HTTP 註冊的列。OpenCode 與 Antigravity 兩個都不帶：宿主在 `_meta` 帶上工作階段身分（OpenCode 名字跟著標題；Antigravity 建列或重啟時需帶 `role`） |
 | `set_alias` | `alias` | `{old_alias, new_alias}`——有名字的 Claude Code session 會被拒絕（請改 session 名字） |
 | `send` | `to`、`message` | `{message_id, delivered_notification}` |
 | `broadcast` | `message`、`scope?` | `{broadcast_id, recipient_count, notified_count}` |
@@ -271,7 +271,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
   當下沒人持有的名字，例如某個不在線上的 session 的名字），種類顯示 `external`，沒有提醒。
   升級前已在信箱裡的信一律沒有提醒；沒有提醒也不能證明寄件人的身分。
 - `POST /register` — 給不持 MCP 連線的 peer（例如 codex-bridge 的 waker）用的 HTTP 註冊。JSON body：
-  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
+  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"antigravity"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
   以 `(client_kind, client_session_id)` 冪等 upsert；重複註冊會重新啟用該列並遞增 generation。回傳
   `{session_id, alias, generation}`；驗證錯誤回 400、alias 衝突回 409。
   選填 `owner_token` 啟用 ownership CAS：取得無主 identity 或接手 lease 已過期的
@@ -294,8 +294,11 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
   舊 generation 回 409。帶 `owner_token` 時，409 body 會標明 `code: "stale_generation"`
   或 `code: "owner_mismatch"`——client 收到這兩種要當「停止喚醒」處理，
   絕不能當成「端點不可用」降級。
+- `POST /messages/ack` — 給無 `owner_token` 的啟用中 Antigravity 列做兩段式投遞確認。JSON body：
+  `{ "client_kind": "antigravity", "client_session_id": ..., "generation": <int>, "message_ids": ["..."] }`。
+  在單一交易內只將收件人相符且列於 `message_ids` 的未讀訊息標為已讀、一併續租，回傳 `{acked_count}`；驗證錯誤回 400、查無或已釋放回 404、`stale_generation` 或 `owner_conflict` 回 409。
 - `GET /poll?client_kind=<kind>&client_session_id=<id>&timeout_s=<1..250>` —
-  正式版 long-poll 等待新訊息，`<kind>` 是 `claude_code`、`codex` 或 `external`；每次呼叫同時為呼叫者續租 lease（更新 `last_seen_at`）。
+  正式版 long-poll 等待新訊息，`<kind>` 是 `claude_code`、`codex`、`antigravity` 或 `external`；每次呼叫同時為呼叫者續租 lease（更新 `last_seen_at`）。
   舊格式 `?cc_session_id=<uuid>` 仍支援，等同 `client_kind=claude_code`。可選
   `&owner_token=<t>&generation=<g>`（兩者必須成對出現）讓 poll 帶 ownership 檢查：
   不符時回與 `/messages/read` 相同的 409 body；long-poll 等待結束後會重查 ownership，
@@ -304,6 +307,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
   - `{status: "unread", count, alias, generation, message}` — Stop-hook shim 應 `exit 2`；`generation` 給 `/messages/read` 用
   - `{status: "timeout"}` — shim 重新撥接
   - `{status: "no-session"}` — alias 消失；shim `exit 0`
+  - 無 `owner_token` 的 `antigravity` 列另可加 `&deliver=1` 做零等待取信：續租但不標已讀，回傳 `{status: "unread" | "empty", generation, delivery}`（搭配 `POST /messages/ack` 確認）。
 - `GET /monitor?cc_session_id=<uuid>` — 為 Claude Code 的 `Monitor` tool 設計的長駐 chunked text stream，每行一個 event：
   - `hello <alias>` — 連上時的 baseline，inbox 空時才發
   - `inbox <json>` — 未讀訊息本身，`{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, sender_notice?}]}`；連上時有未讀就發、之後每有 `send` / `broadcast` 到就發，送出同時把那些列標成已讀
@@ -364,7 +368,7 @@ Claude Code 2.1.271 拿掉了 Monitor 的無逾時 `persistent` 選項——每�
 
 session 已一般化，不再是 Claude Code 專屬：
 
-- **`client_kind` 命名空間**：`claude_code`、`codex`、`opencode`、`external`。identity 唯一索引為
+- **`client_kind` 命名空間**：`claude_code`、`codex`、`opencode`、`antigravity`、`external`。identity 唯一索引為
   `(client_kind, client_session_id)`，Codex 的 instance id 永遠不會跟 Claude Code 的 session id 撞衫。
 - **穩定 identity，不是 thread identity**。peer 的 `client_session_id` 是持久的 instance UUID
   （Codex waker 存在 `~/.codex/waker-instance-id`）；對話 thread id 屬 client 端狀態，絕不進資料庫。
