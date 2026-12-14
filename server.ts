@@ -26,7 +26,7 @@ import { toTaipeiISOString, toTaipeiHeartbeatString } from './time'
 import { startRetentionLoop } from './retention'
 import { UnreadWaiterRegistry } from './waiters'
 import { crossSessionInboundSetting, inboxWakeText, wakeInboxSocket } from './inbox-socket'
-import { inboxDeliveryLine, inboxDeliveryText, UNVERIFIED_SENDER_NOTICE, type InboxDelivery } from './inbox-delivery'
+import { inboxDeliveryLine, inboxDeliveryText, inboxDeliveryTextWithPreamble, UNVERIFIED_SENDER_NOTICE, type InboxDelivery } from './inbox-delivery'
 import { isProcessAlive, readSessionRecords, sessionNameFor } from './session-names'
 import { peerPidForClientPort } from './peer-pid'
 import { connectCodexAppServer, type CodexAppServer } from './codex-app-server'
@@ -541,8 +541,8 @@ export async function startServer(opts: {
   /**
    * The codex counterpart of the socket wake: a Codex thread has no inbox
    * socket, so its mail goes in as a turn started through the app-server.
-   * Same payload, same rule for marking it read (once the other side has
-   * accepted it), same skip when something is already polling for the row.
+   * Mark mail read once Codex accepts it. Skip this wake when something
+   * is already polling for the row.
    */
   async function wakeCodex(recipient: SessionRow): Promise<boolean> {
     if (!codex || !recipient.client_session_id || !recipient.alias) return false
@@ -552,7 +552,7 @@ export async function startServer(opts: {
     const delivery = pendingDelivery(current)
     if (!delivery) return false
     try {
-      await codex.startTurn(recipient.client_session_id, inboxDeliveryText(delivery))
+      await codex.startTurn(recipient.client_session_id, inboxDeliveryTextWithPreamble(delivery))
     } catch (err) {
       process.stderr.write(`switchboard: codex wake skipped for ${recipient.alias}: ${err instanceof Error ? err.message : err}\n`)
       return false
@@ -564,7 +564,7 @@ export async function startServer(opts: {
   /**
    * The opencode counterpart of the socket wake: mail goes in as a turn
    * queued on the session through the OpenCode background service, behind
-   * any turn it is running. Same payload, same rule for marking it read.
+   * any turn it is running. Mark mail read once OpenCode accepts it.
    * Nothing can be polling for an opencode row: /poll does not serve the kind.
    */
   async function wakeOpencode(recipient: SessionRow): Promise<boolean> {
@@ -575,7 +575,7 @@ export async function startServer(opts: {
     const delivery = pendingDelivery(current)
     if (!delivery) return false
     try {
-      await opencode.queueTurn(recipient.client_session_id, inboxDeliveryText(delivery))
+      await opencode.queueTurn(recipient.client_session_id, inboxDeliveryTextWithPreamble(delivery))
     } catch (err) {
       process.stderr.write(`switchboard: opencode wake skipped for ${delivery.alias}: ${err instanceof Error ? err.message : err}\n`)
       return false
@@ -1524,7 +1524,7 @@ export async function startServer(opts: {
         const threadId = await codex.startThread({ cwd: cwd.trim(), model: model?.trim() })
         // The first turn reads like any mail from the caller, so the thread
         // sees who asked and whom to answer.
-        const text = inboxDeliveryText({
+        const text = inboxDeliveryTextWithPreamble({
           alias: '',
           messages: [{
             id: '',

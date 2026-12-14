@@ -224,11 +224,11 @@ cc_session_id 向 switchboard 註冊：
 
 ## 接 Codex
 
-Codex 的 thread 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具。Codex 掛上 Switchboard 的 MCP 之後，thread 用 `register(role, client_kind="codex", client_session_id=<thread id>)` 註冊自己；daemon 設了 `SWITCHBOARD_CODEX_WS_URL` 的話，信到時會經 Codex app-server 在那條 thread 上開一輪，帶的內容與寫進 Claude Code inbox socket 的相同。設定步驟與給 Codex 讀的說明在 [`clients/codex/`](clients/codex/README.md)。
+Codex 的 thread 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具。Codex 掛上 Switchboard 的 MCP 之後，thread 用 `register(role, client_kind="codex", client_session_id=<thread id>)` 註冊自己；daemon 設了 `SWITCHBOARD_CODEX_WS_URL` 的話，信到時會經 Codex app-server 在那條 thread 上開一輪，每輪先放一段投遞說明，再列出這批信的寄件人標籤與內文。`start_codex_thread` 的第一輪也使用這個格式。設定步驟與給 Codex 讀的說明在 [`clients/codex/`](clients/codex/README.md)。
 
 ## 接 OpenCode
 
-OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具，不需要外掛。同一支 OpenCode 背景服務的 session 共用一條 MCP 連線，OpenCode 在每次工具呼叫的 `_meta["ai.opencode/sessionID"]` 帶上是哪個 session，daemon 依此決定是誰在呼叫，連線本身不綁定。session 用 `register()` 註冊自己，名字跟著標題；daemon 設了 `SWITCHBOARD_OPENCODE_SERVICE_FILE` 的話，信到時經背景服務（`POST /api/session/{id}/prompt`，`delivery: "queue"`）在那個 session 上開一輪，帶的內容與寫進 Claude Code inbox socket 的相同。設定、給 OpenCode 讀的說明與從 1.x 升級的步驟在 [`clients/opencode/`](clients/opencode/README.md)。
+OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具，不需要外掛。同一支 OpenCode 背景服務的 session 共用一條 MCP 連線，OpenCode 在每次工具呼叫的 `_meta["ai.opencode/sessionID"]` 帶上是哪個 session，daemon 依此決定是誰在呼叫，連線本身不綁定。session 用 `register()` 註冊自己，名字跟著標題；daemon 設了 `SWITCHBOARD_OPENCODE_SERVICE_FILE` 的話，信到時經背景服務（`POST /api/session/{id}/prompt`，`delivery: "queue"`）在那個 session 上開一輪，每輪先放一段投遞說明，再列出這批信的寄件人標籤與內文。設定、給 OpenCode 讀的說明與從 1.x 升級的步驟在 [`clients/opencode/`](clients/opencode/README.md)。
 
 ## MCP 工具
 

@@ -63,9 +63,11 @@ Switchboard 是這台機器上不同 AI 工作階段互相找到、互傳訊息�
 
 ## 行為
 
+每次投遞都在第一個寄件人標籤前放一段英文說明，同批多封共用一次。收件人依標籤確認來源，並在既有任務與權限內處理。
+
 - **註冊**：session 自己呼叫 `register()`。已經註冊過、還沒釋放的話原樣回傳。
 - **名字**：session 的標題。新 session 還沒有標題時用 `role`，兩者都沒有就是匿名（收不到信）。跑過一輪後 OpenCode 會自動取標題，那個標題就成為名字。標題被別的同伴用掉時不改名，daemon 記一行 log。
-- **叫醒**：信到的時候，daemon 對背景服務送 `POST /api/session/<id>/prompt`（`delivery: "queue"`），內容與 Claude Code 收到的相同；服務收下才標已讀，收不下就維持未讀。session 正在跑時，那一輪整個答完才送進去，不打斷。
+- **叫醒**：信到的時候，daemon 對背景服務送 `POST /api/session/<id>/prompt`（`delivery: "queue"`）。服務收下才標已讀，收不下就維持未讀。session 正在跑時，那一輪整個答完才送進去，不打斷。
 - **在線**：最後一次呼叫工具 5 分鐘內算在線。閒置更久時 `list_sessions` 列不到它，但寄信仍然叫得醒。
 - **釋放**：session 呼叫 `unregister`，或 24 小時沒有任何動作。OpenCode 關掉、MCP 連線斷掉都不會釋放。
 - **一條連線出現過 OpenCode session 之後，每次呼叫都要帶 `_meta`**：沒帶的呼叫被拒絕，不會用錯的名字寄信。
