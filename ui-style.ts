@@ -4,7 +4,7 @@ export const style = `
   --paper: #fffefa; --desk: #f2f1ea; --ink: #172f32; --muted: #52696b;
   --line: #d2dcd5; --accent: #00665e; --wash: #e0f2eb; --signal: #b43720;
   --stamp: #dc5539; --shadow: 0 4px 12px #152d2908;
-  --lamp-on: var(--accent); --lamp-wait: #cf8f12; --lamp-off: #a9b3ae;
+  --lamp-on: #17a98c; --lamp-wait: #cf8f12; --lamp-off: #a9b3ae;
   --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -12,7 +12,7 @@ export const style = `
     --paper: #192b30; --desk: #101e22; --ink: #f0f3e8; --muted: #adc3c3;
     --line: #385054; --accent: #74e1c4; --wash: #1c433f; --signal: #ff9b80;
     --stamp: #ff896f;
-    --lamp-on: var(--accent); --lamp-wait: #e8b041; --lamp-off: #5f7175;
+    --lamp-on: #3fdcaa; --lamp-wait: #e8b041; --lamp-off: #5f7175;
   }
 }
 * { box-sizing: border-box; min-width: 0; }
@@ -71,7 +71,7 @@ input { width: 1.12rem; height: 1.12rem; margin: 0; accent-color: var(--accent);
 .person a:hover, .bad { color: var(--signal); }
 .meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; margin-top: .1875rem; font-size: .8125rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .status { display: block; margin-top: .375rem; font-size: .875rem; line-height: 1.5; color: color-mix(in srgb, var(--ink) 72%, var(--muted)); }
-.state { display: inline-flex; align-items: center; font-size: inherit; font-weight: 500; color: var(--lamp-on); }
+.state { display: inline-flex; align-items: center; font-size: inherit; font-weight: 500; color: var(--accent); }
 .when { font-size: inherit; }
 .state.waiting { color: color-mix(in srgb, var(--lamp-wait) 80%, var(--ink)); }
 .state.offline { font-weight: 400; color: var(--muted); }
