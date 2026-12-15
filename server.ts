@@ -1925,6 +1925,7 @@ export async function startServer(opts: {
       const delivery = pendingDelivery(session)
       return Response.json({
         status: delivery ? 'unread' : 'empty',
+        polling: waiters.isPolling('antigravity', clientSessionId),
         generation: session.generation,
         delivery,
       })

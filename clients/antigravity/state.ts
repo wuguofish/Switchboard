@@ -19,6 +19,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'fs'
+import { Database } from 'bun:sqlite'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { randomUUID } from 'crypto'
@@ -349,17 +350,18 @@ export function computeBackoffMs(stalledCount: number): number {
   return Math.min(BASE_BACKOFF_MS * (2 ** exp), MAX_BACKOFF_MS)
 }
 
-// --- Atomic watcher PID + token lock ---
-
-export interface WatcherLock {
-  pid: number
-  token: string
-  conversationId: string
-  startedAt: string
-}
-
-function watcherLockPath(stateDir: string, conversationId: string): string {
-  return join(stateDir, `agy-watch-${sanitizeId(conversationId)}.lock.json`)
+// SQLite's immediate transaction supplies an OS-backed, crash-released
+// cross-process mutex. Keep the existing JSON format and hold this only for
+// synchronous local work, never while polling, sleeping or acknowledging.
+export function withSessionLock<T>(stateDir: string, conversationId: string, work: () => T): T {
+  mkdirSync(stateDir, { recursive: true })
+  const db = new Database(join(stateDir, `agy-session-${sanitizeId(conversationId)}.mutex.sqlite`), { create: true })
+  try {
+    db.exec('PRAGMA busy_timeout = 2000')
+    return db.transaction(work).immediate()
+  } finally {
+    db.close()
+  }
 }
 
 export function defaultIsPidAlive(pid: number): boolean {
@@ -372,82 +374,31 @@ export function defaultIsPidAlive(pid: number): boolean {
   }
 }
 
-export function readWatcherLock(stateDir: string, conversationId: string): WatcherLock | null {
-  const path = watcherLockPath(stateDir, conversationId)
-  if (!existsSync(path)) return null
+function watcherLockPath(stateDir: string, conversationId: string): string {
+  return join(stateDir, `agy-watch-${sanitizeId(conversationId)}.lock.json`)
+}
+
+export function ownsWatcherLock(stateDir: string, conversationId: string, token: string): boolean {
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8'))
-    if (
-      Number.isSafeInteger(parsed?.pid) &&
-      typeof parsed?.token === 'string' &&
-      parsed?.conversationId === conversationId
-    ) {
-      return parsed as WatcherLock
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-export function isWatcherHealthy(
-  stateDir: string,
-  conversationId: string,
-  isPidAlive: (pid: number) => boolean = defaultIsPidAlive,
-): boolean {
-  const lock = readWatcherLock(stateDir, conversationId)
-  if (!lock) return false
-  return isPidAlive(lock.pid)
-}
-
-/**
- * Supersede any older watcher for `conversationId` and atomically claim the lock
- * under a fresh token. Returning the token lets cleanup verify ownership before
- * unlinking so a dying old watcher can never delete the new watcher's lock.
- */
-export function acquireWatcherLock(
-  stateDir: string,
-  conversationId: string,
-  opts: {
-    pid?: number
-    isPidAlive?: (pid: number) => boolean
-    killPid?: (pid: number) => void
-  } = {},
-): WatcherLock {
-  const pid = opts.pid ?? process.pid
-  const isPidAlive = opts.isPidAlive ?? defaultIsPidAlive
-  const killPid = opts.killPid ?? ((targetPid: number) => {
-    try {
-      process.kill(targetPid)
-    } catch {}
-  })
-
-  const existing = readWatcherLock(stateDir, conversationId)
-  if (existing && existing.pid !== pid && isPidAlive(existing.pid)) {
-    killPid(existing.pid)
-  }
-
-  const lock: WatcherLock = {
-    pid,
-    token: randomUUID(),
-    conversationId,
-    startedAt: new Date().toISOString(),
-  }
-  writeJsonAtomic(watcherLockPath(stateDir, conversationId), lock)
-  return lock
-}
-
-export function releaseWatcherLockIfOwned(
-  stateDir: string,
-  conversationId: string,
-  token: string,
-): boolean {
-  const current = readWatcherLock(stateDir, conversationId)
-  if (!current || current.token !== token) return false
-  try {
-    rmSync(watcherLockPath(stateDir, conversationId), { force: true })
-    return true
+    const record = JSON.parse(readFileSync(watcherLockPath(stateDir, conversationId), 'utf8'))
+    return record.token === token && record.conversationId === conversationId
   } catch {
     return false
   }
+}
+
+export function acquireWatcherLock(stateDir: string, conversationId: string): string {
+  const token = randomUUID()
+  withSessionLock(stateDir, conversationId, () => {
+    writeJsonAtomic(watcherLockPath(stateDir, conversationId), { token, conversationId })
+  })
+  return token
+}
+
+export function releaseWatcherLockIfOwned(stateDir: string, conversationId: string, token: string): boolean {
+  return withSessionLock(stateDir, conversationId, () => {
+    if (!ownsWatcherLock(stateDir, conversationId, token)) return false
+    rmSync(watcherLockPath(stateDir, conversationId))
+    return true
+  })
 }

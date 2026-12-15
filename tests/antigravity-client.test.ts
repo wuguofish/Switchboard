@@ -2,8 +2,8 @@
  * End-to-end and race-timing tests for `clients/antigravity/` (`hook.ts`,
  * `watch.ts`, `state.ts`) against a live Switchboard daemon (#58 PR 2).
  */
-import { test, expect, beforeEach, afterEach } from 'bun:test'
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { test, expect, spyOn, beforeEach, afterEach } from 'bun:test'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { Database } from 'bun:sqlite'
@@ -14,7 +14,7 @@ import {
   acquireWatcherLock,
   deliveryMarker,
   isDeliveryAdoptedInTranscript,
-  isWatcherHealthy,
+  ownsWatcherLock,
   loadSessionState,
   releaseWatcherLockIfOwned,
 } from '../clients/antigravity/state'
@@ -656,6 +656,10 @@ test('Stop hook prompts to re-arm watcher even when old 5-min lease expired, hon
   db.close()
 
   // Stop hook checks registered status (not online!), renews lease via deliver=1, and asks to start watcher.
+  mkdirSync(stateDir, { recursive: true })
+  writeFileSync(join(stateDir, 'agy-watch-conv-stop.lock.json'), JSON.stringify({
+    conversationId: 'conv-stop', token: 'stale', pid: process.pid,
+  }))
   const stopMissingWatcher = await runAntigravityHook({
     hookEventName: 'Stop',
     conversationId: 'conv-stop',
@@ -682,7 +686,7 @@ test('Stop hook prompts to re-arm watcher even when old 5-min lease expired, hon
       stateDir,
     })
     expect(subWatch).toEqual({ exitCode: 0, reason: 'invalid-context' })
-    expect(isWatcherHealthy(stateDir, 'conv-stop')).toBe(false)
+    expect(ownsWatcherLock(stateDir, 'conv-stop', 'stale')).toBe(true)
   } finally {
     if (prevConv === undefined) delete process.env.ANTIGRAVITY_CONVERSATION_ID
     else process.env.ANTIGRAVITY_CONVERSATION_ID = prevConv
@@ -703,38 +707,17 @@ test('Stop hook prompts to re-arm watcher even when old 5-min lease expired, hon
   expect(stopCont).toEqual({})
 
   // Atomic watcher lock: watcher 1 is superseded by watcher 2; watcher 1's cleanup must NOT delete watcher 2's lock.
-  const killedPids: number[] = []
-  const alivePids = new Set<number>([1001, 1002])
-
-  const lock1 = acquireWatcherLock(stateDir, 'conv-stop', {
-    pid: 1001,
-    isPidAlive: (p) => alivePids.has(p),
-    killPid: (p) => { killedPids.push(p); alivePids.delete(p) },
-  })
-  const lock2 = acquireWatcherLock(stateDir, 'conv-stop', {
-    pid: 1002,
-    isPidAlive: (p) => alivePids.has(p),
-    killPid: (p) => { killedPids.push(p); alivePids.delete(p) },
-  })
-  expect(killedPids).toEqual([1001])
-
-  // Old watcher 1 runs its finally cleanup after watcher 2 took over:
-  expect(releaseWatcherLockIfOwned(stateDir, 'conv-stop', lock1.token)).toBe(false)
-  expect(isWatcherHealthy(stateDir, 'conv-stop', (p) => alivePids.has(p))).toBe(true)
-
-  // With a healthy watcher lock present, Stop hook lets the turn finish cleanly.
-  const stopHealthy = await runAntigravityHook({
-    hookEventName: 'Stop',
-    conversationId: 'conv-stop',
-    rootConversationId: 'conv-stop',
-    terminationReason: 'NO_TOOL_CALL',
-    continuationActive: false,
-  }, { daemonUrl: BASE, stateDir, isPidAlive: (p) => alivePids.has(p) })
-  expect(stopHealthy).toEqual({})
-
-  // Current watcher 2 releases its own lock cleanly.
-  expect(releaseWatcherLockIfOwned(stateDir, 'conv-stop', lock2.token)).toBe(true)
-  expect(isWatcherHealthy(stateDir, 'conv-stop', (p) => alivePids.has(p))).toBe(false)
+  const signal = spyOn(process, 'kill').mockImplementation(() => true)
+  try {
+    const first = acquireWatcherLock(stateDir, 'conv-stop')
+    const second = acquireWatcherLock(stateDir, 'conv-stop')
+    expect(signal).not.toHaveBeenCalled()
+    expect(releaseWatcherLockIfOwned(stateDir, 'conv-stop', first)).toBe(false)
+    expect(ownsWatcherLock(stateDir, 'conv-stop', second)).toBe(true)
+    expect(releaseWatcherLockIfOwned(stateDir, 'conv-stop', second)).toBe(true)
+  } finally {
+    signal.mockRestore()
+  }
 
   await agy.close()
 })
@@ -748,33 +731,43 @@ test('CLI subprocesses watch.ts and hook.ts run end-to-end with fixed count-only
   const watchScript = join(import.meta.dir, '..', 'clients', 'antigravity', 'watch.ts')
   const hookScript = join(import.meta.dir, '..', 'clients', 'antigravity', 'hook.ts')
 
-  // Expire initial lease so `list_sessions` only turns online once watch.ts is genuinely inside `/poll`.
-  const db = new Database(dbPath)
-  db.query(`UPDATE sessions SET last_seen_at = ? WHERE client_session_id = 'conv-cli'`)
-    .run(new Date(Date.now() - 10 * 60_000).toISOString())
-  db.close()
-
-  // Spawn watch.ts as a real Bun subprocess waiting on /poll.
-  const watchProc = Bun.spawn(
+  const launchWatch = () => Bun.spawn(
     [process.execPath, watchScript, '--session', 'conv-cli', '--daemon-url', BASE, '--state-dir', stateDir, '--timeout-s', '15'],
     { stdout: 'pipe', stderr: 'pipe' },
   )
-
-  const deadline = Date.now() + 5_000
-  while (Date.now() < deadline) {
-    const online = (await call(claude, 'list_sessions')).map((s: any) => s.alias)
-    if (online.includes('xiaoyu-custom-alias')) break
-    await new Promise((r) => setTimeout(r, 40))
+  const isPolling = async () => {
+    const peek = await fetch(`${BASE}/poll?client_kind=antigravity&client_session_id=conv-cli&deliver=1`)
+    return (await peek.json()).polling === true
   }
-  expect((await call(claude, 'list_sessions')).map((s: any) => s.alias)).toContain('xiaoyu-custom-alias')
+  const first = launchWatch()
+  const second = launchWatch()
+  const processes = [first, second]
+  try {
+    const deadline = Date.now() + 8_000
+    while (Date.now() < deadline && (processes.every(p => p.exitCode === null) || !await isPolling())) {
+      await Bun.sleep(30)
+    }
+    const old = processes.find(p => p.exitCode !== null)!
+    expect(old?.exitCode).toBe(0)
+    expect(await new Response(old.stdout).text()).toBe('')
+    expect(await new Response(old.stderr).text()).toBe('')
+    expect(await isPolling()).toBe(true)
+    const stop = await runAntigravityHook({
+      hookEventName: 'Stop', conversationId: 'conv-cli', terminationReason: 'NO_TOOL_CALL',
+    }, { daemonUrl: BASE, stateDir })
+    expect(stop).toEqual({})
+    const watchProc = processes.find(p => p !== old)!
+    await call(claude, 'send', { to: 'xiaoyu-custom-alias', message: 'real subprocess wake' })
 
-  await call(claude, 'send', { to: 'xiaoyu-custom-alias', message: 'real subprocess wake' })
-
-  const exitCode = await watchProc.exited
-  const stdout = (await new Response(watchProc.stdout).text()).trim()
-  expect(exitCode).toBe(0)
-  // Strictly fixed count-only line — neither sender alias nor recipient alias appears!
-  expect(stdout).toBe('SWITCHBOARD INBOX: 1 unread message(s) waiting.')
+    const exitCode = await watchProc.exited
+    const stdout = (await new Response(watchProc.stdout).text()).trim()
+    expect(exitCode).toBe(0)
+    // Strictly fixed count-only line — neither sender alias nor recipient alias appears!
+    expect(stdout).toBe('SWITCHBOARD INBOX: 1 unread message(s) waiting.')
+  } finally {
+    for (const proc of processes) if (proc.exitCode === null) proc.kill()
+    await Promise.all(processes.map(proc => proc.exited))
+  }
 
   // Run hook.ts PreInvocation as a real Bun subprocess over stdin/stdout.
   const preProc = Bun.spawn([process.execPath, hookScript], {
@@ -803,4 +796,67 @@ test('CLI subprocesses watch.ts and hook.ts run end-to-end with fixed count-only
 
   await agy.close()
   await claude.close()
+}, 15_000)
+
+test('PreInvocation preserves a backoff update from an overlapping process and its own injection count', async () => {
+  const conversationId = 'state-overlap'
+  const writer = Bun.spawn([
+    process.execPath, join(import.meta.dir, 'fixtures', 'agy-state-writer.ts'), stateDir, conversationId,
+  ], { stdout: 'ignore', stderr: 'pipe' })
+  try {
+    const deadline = Date.now() + 3_000
+    while (!existsSync(join(stateDir, 'writer-ready')) && Date.now() < deadline) await Bun.sleep(10)
+    expect(existsSync(join(stateDir, 'writer-ready'))).toBe(true)
+    const response = await runAntigravityHook({
+      conversationId, hookEventName: 'PreInvocation', invocationNum: 0, initialNumSteps: 1,
+    }, {
+      stateDir,
+      fetchImpl: Object.assign(async () => {
+        writeFileSync(join(stateDir, 'hook-peeked'), '')
+        return Response.json({ status: 'unread', generation: 1, delivery: {
+          messages: [{ id: 'mail', sender_alias: 'peer', sender_kind: 'codex', created_at: 'now', content: 'hello' }],
+        } })
+      }, { preconnect: fetch.preconnect }),
+    })
+    expect(response.injectSteps).toBeDefined()
+    expect(await writer.exited).toBe(0)
+    expect(loadSessionState(stateDir, conversationId)).toMatchObject({
+      stalledCount: 1, backoffUntilMs: 123456, attemptsByMessageId: { mail: 1 },
+    })
+  } finally {
+    if (writer.exitCode === null) writer.kill()
+    await writer.exited
+  }
+})
+
+test('replacing a watcher cancels its already pending long poll without a wake', async () => {
+  let pollCount = 0
+  const pending = new Set<(response: Response) => void>()
+  const options = {
+    stateDir, conversationId: 'pending-handoff', isParentAlive: () => true,
+    fetchImpl: Object.assign(async (_url: unknown, init?: RequestInit) => {
+      pollCount++
+      return new Promise<Response>((resolve, reject) => {
+        pending.add(resolve)
+        init!.signal!.addEventListener('abort', () => {
+          pending.delete(resolve)
+          reject(new Error('poll aborted'))
+        }, { once: true })
+      })
+    }, { preconnect: fetch.preconnect }),
+  }
+  const output: string[] = []
+  const first = runAntigravityWatch({ ...options, onStdout: line => output.push(line) })
+  expect(pollCount).toBe(1)
+  const second = runAntigravityWatch({ ...options, onStdout: line => output.push(line) })
+  try {
+    expect(pollCount).toBe(2)
+    const result = await Promise.race([first, Bun.sleep(2_000).then(() => 'still polling')])
+    expect(result).toEqual({ exitCode: 0, reason: 'superseded' })
+    expect(pending.size).toBe(1)
+    expect(output).toEqual([])
+  } finally {
+    for (const resolve of pending) resolve(Response.json({ status: 'no-session' }))
+    await Promise.all([first, second])
+  }
 })

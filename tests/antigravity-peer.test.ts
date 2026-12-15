@@ -363,7 +363,7 @@ test('re-registering an active conversation keeps its generation; unregister rel
   expect(second).toEqual(first)
 
   const peek1 = await (await fetch(`${BASE}/poll?client_kind=antigravity&client_session_id=conv-gen&deliver=1`)).json()
-  expect(peek1).toEqual({ status: 'empty', generation: 1, delivery: null })
+  expect(peek1).toEqual({ status: 'empty', generation: 1, delivery: null, polling: false })
 
   // Renaming via register(role) on an active row also keeps generation 1.
   const renamed = await asAgy(agy, 'conv-gen', 'register', { role: 'xiaoyu-v2' })
@@ -419,9 +419,13 @@ test('count-only /poll wakes immediately when mail arrives for antigravity and /
   const claude = await claudePeer('ayu')
   await asAgy(agy, 'conv-watch', 'register', { role: 'xiaoyu' })
 
+  const peekUrl = `${BASE}/poll?client_kind=antigravity&client_session_id=conv-watch&deliver=1`
+  const polling = async () => (await (await fetch(peekUrl)).json()).polling
+  expect(await polling()).toBe(false)
   const pollPromise = fetch(`${BASE}/poll?client_kind=antigravity&client_session_id=conv-watch&timeout_s=30`)
-  // Give the request a moment to enter waiters.wait.
-  await new Promise((r) => setTimeout(r, 40))
+  const deadline = Date.now() + 2_000
+  while (!await polling() && Date.now() < deadline) await Bun.sleep(10)
+  expect(await polling()).toBe(true)
 
   const extSend = await postJson('/external/send', {
     from: 'ayu',
@@ -443,6 +447,7 @@ test('count-only /poll wakes immediately when mail arrives for antigravity and /
   // Mail is still unread and carries sender_notice because 'ayu' is a registered non-external session.
   const peek = await (await fetch(`${BASE}/poll?client_kind=antigravity&client_session_id=conv-watch&deliver=1`)).json()
   expect(peek.status).toBe('unread')
+  expect(peek.polling).toBe(false)
   expect(peek.delivery.messages).toHaveLength(1)
   expect(peek.delivery.messages[0]).toMatchObject({
     sender_alias: 'ayu',
@@ -470,7 +475,7 @@ test('two-phase delivery peeks without marking read, renews lease, and acks only
   db.close()
 
   const emptyPeek = await (await fetch(`${BASE}/poll?client_kind=antigravity&client_session_id=conv-hook&deliver=1`)).json()
-  expect(emptyPeek).toEqual({ status: 'empty', generation: 1, delivery: null })
+  expect(emptyPeek).toEqual({ status: 'empty', generation: 1, delivery: null, polling: false })
   expect((await call(claude, 'list_sessions')).map((s: any) => s.alias)).toContain('xiaoyu')
 
   // Send two messages to xiaoyu and one to other-agy.
@@ -556,7 +561,7 @@ test('two-phase delivery peeks without marking read, renews lease, and acks only
   expect(await validAckGen2.json()).toEqual({ acked_count: 1 })
 
   const finalPeek = await (await fetch(`${BASE}/poll?client_kind=antigravity&client_session_id=conv-hook&deliver=1`)).json()
-  expect(finalPeek).toEqual({ status: 'empty', generation: 2, delivery: null })
+  expect(finalPeek).toEqual({ status: 'empty', generation: 2, delivery: null, polling: false })
 
   await agy.close()
   await claude.close()
