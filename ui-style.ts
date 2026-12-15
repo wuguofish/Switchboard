@@ -43,6 +43,8 @@ nav a { display: flex; align-items: center; gap: .375rem; }
 .badge { min-width: 1.25rem; padding: 0 .375rem; border-radius: 1rem; background: var(--signal); color: var(--paper); font-size: .6875rem; font-weight: 700; line-height: 1.25rem; text-align: center; font-variant-numeric: tabular-nums; }
 h1, h2, legend { line-height: 1.3; margin: 0; letter-spacing: .03em; }
 h1 { font-size: 1.85rem; margin-bottom: .75rem; }
+.heading h1 { margin-bottom: 0; }
+.heading .hint { margin: 0; }
 h2 { font-size: 1.4rem; }
 .heading { margin-bottom: 1rem; }
 .heading p { margin: 0; }

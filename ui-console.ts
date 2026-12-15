@@ -281,9 +281,10 @@ export function renderInboxPage(inbox: HumanMail[], notice?: ConsoleView['notice
 </button>
 </form>`).join('\n')
   const markAll = unread === 0 ? '' : `<form method="post" action="/ui/inbox/read"><button type="submit">${unread} 封未讀，全部標成已讀</button></form>`
-  return page('Switchboard 收件匣', `<h1>收件匣</h1>
+  const total = inbox.length === 0 ? '目前無信件' : `共 ${inbox.length} 封（最多列 ${HUMAN_INBOX_LIMIT} 封）`
+  return page('Switchboard 收件匣', `<div class="heading"><h1>收件匣</h1><span class="hint">${total}</span></div>
 ${notice ? `<p class="notice ${notice.ok ? 'ok' : 'bad'}">${escapeHtml(notice.text)}</p>` : ''}
-<div class="toolbar"><p class="hint">最近 ${HUMAN_INBOX_LIMIT} 封來信 · 開啟即標為已讀，7 天後清除。<br>經 /external/send 寄來的信，寄件人名稱未經驗證。</p>${markAll}</div>
+<div class="toolbar"><p class="hint">點選信件即開啟並標為已讀，已讀信件保留 7 天。<br>標有「經 /external/send」為外部 HTTP 送入，署名未經驗證。</p>${markAll}</div>
 ${inbox.length === 0 ? '<p>目前沒有信。</p>' : `<div class="inbox-list">\n${rows}\n</div>`}`, 'inbox', unread)
 }
 
