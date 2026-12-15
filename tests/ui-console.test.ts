@@ -176,6 +176,11 @@ describe('console routes', () => {
     expect(reply).toContain(`name="to" value="${alphaId}" checked`)
   })
 
+  test('a long first line is cut between characters, never through one', () => {
+    const mail = { id: 'm', sender_id: 's', sender_alias: 'alpha', sender_kind: 'claude_code', content: `${'a'.repeat(79)}😀😀`, created_at: '2026-12-15T09:00:00.000Z', read_at: null, via_external_send: 0, via_peer: 0 }
+    expect(renderInboxPage([mail])).toContain(`${'a'.repeat(79)}😀…`)
+  })
+
   test('mail posted over HTTP under a session name is marked in the inbox, and all can be marked read at once', async () => {
     const alpha = await connect('alpha')
     await post('/ui/send', [['message', 'status?'], ['kind', 'claude_code']])

@@ -287,7 +287,8 @@ function mailSenderHtml(mail: HumanMail): string {
 /** The first line of a mail, cut to fit one row of the inbox. */
 function previewLine(content: string): string {
   const line = content.split('\n').find((candidate) => candidate.trim() !== '')?.trim() ?? ''
-  return line.length > PREVIEW_LENGTH ? `${line.slice(0, PREVIEW_LENGTH)}…` : line
+  const characters = [...line]
+  return characters.length > PREVIEW_LENGTH ? `${characters.slice(0, PREVIEW_LENGTH).join('')}…` : line
 }
 
 /** The inbox: one row per mail, each a button that opens it and marks it read. */
