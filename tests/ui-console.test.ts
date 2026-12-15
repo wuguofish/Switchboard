@@ -152,7 +152,7 @@ describe('console routes', () => {
     await call(alpha, 'send', { to: 'operator', message: '# done <b>\n\nsecond paragraph' })
     const alphaId = (await roster())[0]!.session_id
 
-    expect(await (await fetch(`${BASE}/ui`)).text()).toContain('收件匣（1 封未讀）')
+    expect(await (await fetch(`${BASE}/ui`)).text()).toContain('收件匣 <b class="badge" aria-label="1 封未讀">1</b>')
     const inbox = await (await fetch(`${BASE}/ui/inbox`)).text()
     expect(inbox).toContain('# done &lt;b&gt;')
     expect(inbox).not.toContain('second paragraph')

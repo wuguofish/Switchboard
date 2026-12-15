@@ -20,8 +20,8 @@ export function tagHtml(text: string, tone: 'plain' | 'warn' = 'plain'): string 
 
 export function page(title: string, body: string, active: keyof typeof sections, unread = 0): string {
   const links = Object.entries(sections).map(([key, [path, label]]) => {
-    const count = key === 'inbox' && unread > 0 ? `（${unread} 封未讀）` : ''
-    return `<a href="${path}"${key === active ? ' aria-current="page"' : ''}${count ? ' class="has-unread"' : ''}>${label}${count}</a>`
+    const count = key === 'inbox' && unread > 0 ? ` <b class="badge" aria-label="${unread} 封未讀">${unread}</b>` : ''
+    return `<a href="${path}"${key === active ? ' aria-current="page"' : ''}>${label}${count}</a>`
   })
   return `<!DOCTYPE html>
 <html lang="zh-Hant">

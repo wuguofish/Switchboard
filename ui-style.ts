@@ -39,7 +39,8 @@ nav { gap: .25rem; }
 nav a { padding: .75rem .625rem; color: var(--muted); font-size: .9375rem; border-bottom: .125rem solid transparent; }
 nav a:hover { color: var(--ink); }
 nav [aria-current] { color: var(--ink); font-weight: 600; border-bottom-color: var(--stamp); }
-nav a.has-unread { color: var(--signal); font-weight: 600; }
+nav a { display: flex; align-items: center; gap: .375rem; }
+.badge { min-width: 1.25rem; padding: 0 .375rem; border-radius: 1rem; background: var(--signal); color: var(--paper); font-size: .6875rem; font-weight: 700; line-height: 1.25rem; text-align: center; font-variant-numeric: tabular-nums; }
 h1, h2, legend { line-height: 1.3; margin: 0; letter-spacing: .03em; }
 h1 { font-size: 1.85rem; }
 h2 { font-size: 1.4rem; }
