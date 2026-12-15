@@ -286,6 +286,7 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
 
 - `POST /mcp`, `GET /mcp`, `DELETE /mcp` — MCP Streamable HTTP transport
 - `GET /sessions` — the sessions currently online here (`alias`, `client_kind`, timestamps, `status`); the local line-gateway reads it to answer a peer machine asking who is online.
+- `GET /ui/messages` — a page for the person running this Switchboard: the 30 most recent mails in the database, newest first, with sender, recipients and read state (a broadcast is one item). Open `http://127.0.0.1:9876/ui/messages` in a browser on the same machine. Looking does not mark anything read. The page has no script and escapes everything it shows, and it answers only requests whose `Host` is the loopback address, so another site cannot read it through DNS rebinding.
 - `POST /external/send` — local non-MCP send endpoint for programs such as
   codex-bridge to notify Claude Code when a background job finishes. JSON body:
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`.
