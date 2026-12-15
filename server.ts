@@ -36,8 +36,9 @@ import type { BroadcastScope, ClientKind, MessageRow, SessionRow } from './types
 import { isSessionOnline, onlineReason } from './online'
 import { handleRecentMailPage, hasLoopbackHost } from './ui-messages'
 import {
-  MESSAGE_MAX_LENGTH, consoleRedirect, draftRecipients, isOwnPagePost, listHumanInbox, markHumanInboxRead,
-  noticeFor, parseSendForm, renderConsolePage, renderUnregisterPage, uiPageResponse, withRecipientList,
+  MESSAGE_MAX_LENGTH, consoleRedirect, countUnreadHumanMail, draftRecipients, findHumanMail, isOwnPagePost,
+  listHumanInbox, markHumanInboxRead, markHumanMailRead, noticeFor, parseSendForm, renderConsolePage,
+  renderInboxPage, renderMailPage, renderUnregisterPage, seeOther, uiPageResponse, withRecipientList,
   type ConsoleSession, type ConsoleView, type SendDraft,
 } from './ui-console'
 
@@ -1024,7 +1025,7 @@ export async function startServer(opts: {
       offline_statuses: listSessionStatuses(db)
         .filter((row) => !held.has(row.alias))
         .map((row) => ({ alias: row.alias, status: row.status, updated_at: row.updated_at })),
-      inbox: listHumanInbox(db),
+      unread_count: countUnreadHumanMail(db),
       ...extra,
     }
   }
@@ -1091,7 +1092,19 @@ export async function startServer(opts: {
   async function handleConsole(req: Request, url: URL): Promise<Response> {
     if (!hasLoopbackHost(req)) return new Response('Forbidden', { status: 403 })
     if (req.method === 'GET') {
-      if (url.pathname === '/ui') return uiPageResponse(renderConsolePage(consoleView({ notice: noticeFor(url) })))
+      if (url.pathname === '/ui') {
+        // `to` arrives from a mail's reply link: the form opens with that session ticked.
+        const replyTo = url.searchParams.get('to')
+        const draft = replyTo ? { message: '', session_ids: [replyTo], kinds: [] } : undefined
+        return uiPageResponse(renderConsolePage(consoleView({ notice: noticeFor(url), draft })))
+      }
+      if (url.pathname === '/ui/inbox') return uiPageResponse(renderInboxPage(listHumanInbox(db), noticeFor(url)))
+      if (url.pathname === '/ui/inbox/mail') {
+        const mail = findHumanMail(db, url.searchParams.get('id') ?? '')
+        if (!mail) return seeOther('/ui/inbox')
+        const canReply = consoleSessions().some((session) => session.id === mail.sender_id)
+        return uiPageResponse(renderMailPage(mail, canReply))
+      }
       if (url.pathname === '/ui/unregister') {
         const session = consoleSessions().find((candidate) => candidate.id === url.searchParams.get('id'))
         return session ? uiPageResponse(renderUnregisterPage(session)) : consoleRedirect('already-gone')
@@ -1108,7 +1121,15 @@ export async function startServer(opts: {
     if (url.pathname === '/ui/send') return handleConsoleSend(form)
     if (url.pathname === '/ui/unregister') return handleConsoleUnregister(form)
     if (url.pathname === '/ui/clear-status') return handleConsoleClearStatus(form)
-    if (url.pathname === '/ui/inbox/read') return consoleRedirect('inbox-read', markHumanInboxRead(db))
+    if (url.pathname === '/ui/inbox/open') {
+      const id = form.get('id')
+      if (typeof id !== 'string' || !findHumanMail(db, id)) return seeOther('/ui/inbox')
+      markHumanMailRead(db, id)
+      return seeOther(`/ui/inbox/mail?id=${encodeURIComponent(id)}`)
+    }
+    if (url.pathname === '/ui/inbox/read') {
+      return seeOther(`/ui/inbox?${new URLSearchParams({ note: 'inbox-read', n: String(markHumanInboxRead(db)) })}`)
+    }
     return new Response('Not Found', { status: 404 })
   }
 

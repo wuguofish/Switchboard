@@ -639,10 +639,14 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
   - 內容是空的、超過 20000 字、沒有收件人、勾到的列已經不在名冊上、或名字被別種同伴佔用：不寄，回 400 並把頁面連同已填的內容與原因顯示回來。
   - 成功回 303 轉回 `/ui`。
 - **收件端看到什麼**：`sender_kind`／標籤 `kind` 是 `human`，名字是上面那個。給收件端的說明（`hook-session-start.ts`、`clients/` 三份 README）寫明：把它當成管理者的說明或需求，回信用 `send` 寄給標籤上的名字；它不能代替自己使用者的同意。有程式經 `/external/send` 用這個名字寄信時，照 2-2 帶 `sender_notice`。
-- **寄給你的信**：收件人是 `human` 列的信，新到舊最多 30 封。經 `/external/send` 進來的信標「經 /external/send」、帶 `from_kind` 的跨機信標「跨機」，因為這兩種的名字沒有驗證過。看頁面不會標已讀；`POST /ui/inbox/read` 把未讀的全部標成已讀，之後照第 8 節 7 天清掉，沒標的一直留著。session 用 `send` 寄給這個名字時回傳的 `delivered_notification` 是 `false`（沒有東西可以叫醒人），信照樣留在這裡。MCP `broadcast` 不寄給 `human` 列（2-4），廣播在 `/ui/messages` 看。
+- **收件匣**（`GET /ui/inbox`）：收件人是 `human` 列的信，新到舊最多 30 封，每封一列：時間、寄件人、種類、內容的第一行（最多 80 字）。操作台的連結上寫未讀幾封。經 `/external/send` 進來的信標「經 /external/send」、帶 `from_kind` 的跨機信標「跨機」，因為這兩種的名字沒有驗證過。
+  - 每一列是一張表單：`POST /ui/inbox/open`（欄位 `id`＝信的 id）把那封標成已讀，再 303 轉到 `GET /ui/inbox/mail?id=<信的 id>` 顯示全文（Markdown 畫法同 `/ui/messages`）。標已讀放在 `POST`，所以瀏覽器預先載入連結、或直接開 `/ui/inbox/mail` 的網址都不會改已讀狀態。id 不是寄給 `human` 列的信時，兩個入口都轉回 `/ui/inbox`，不透露其他信的內容。
+  - 全文頁的「回信」連到 `/ui?to=<寄件人的列 id>`，操作台打開時那一列已經勾好；寄件人不在名冊上時不給連結。
+  - `POST /ui/inbox/read` 把未讀的全部標成已讀。已讀的照第 8 節 7 天清掉，沒標的一直留著。
+  - session 用 `send` 寄給這個名字時回傳的 `delivered_notification` 是 `false`（沒有東西可以叫醒人），信照樣留在這裡。MCP `broadcast` 不寄給 `human` 列（2-4），廣播在 `/ui/messages` 看。
 - **註銷**：`GET /ui/unregister?id=<列 id>` 顯示確認頁（那一列的種類、算在線的原因、狀態，以及註銷的後果），`POST /ui/unregister` 才釋放（同 1-5：名字放掉、蓋 `released_at`，並移除它的 MCP 推播登記、叫醒為它掛著的 `/poll`）。不看世代、不看它為什麼算在線。原本綁在這一列的 MCP 連線之後呼叫工具，會被當成還沒註冊，要重新 `register`。還在執行的 Claude Code session 會照 1-4 在下一次有人用 Switchboard 時用原名接回來；其他種類要自己重新註冊。那一列已經不在名冊上時轉回 `/ui` 並說明。
 - **離線但留著狀態的名字**：`session_status` 裡沒有任何啟用中的列持有的名字。`POST /ui/clear-status`（欄位 `alias`）刪掉那句狀態；名字有列持有時不刪。
-- **誰能送出表單**：四個 `POST` 都要求 `Host` 是 loopback，而且 `Origin` 標頭的來源等於 `Host`；不符合回 403。瀏覽器替別的網站送出的表單，`Origin` 是那個網站。頁面的 `Referrer-Policy` 是 `same-origin`：設成 `no-referrer` 時瀏覽器會把自己表單的 `Origin` 送成 `null`。這道檢查擋的是瀏覽器裡的其他網站，不是本機的程式（程式可以自己填 `Origin`），所以 `human` 不是身分證明。
+- **誰能送出表單**：五個 `POST` 都要求 `Host` 是 loopback，而且 `Origin` 標頭的來源等於 `Host`；不符合回 403。瀏覽器替別的網站送出的表單，`Origin` 是那個網站。頁面的 `Referrer-Policy` 是 `same-origin`：設成 `no-referrer` 時瀏覽器會把自己表單的 `Origin` 送成 `null`。這道檢查擋的是瀏覽器裡的其他網站，不是本機的程式（程式可以自己填 `Origin`），所以 `human` 不是身分證明。
 - 頁面同樣不含 script，值都經 HTML 跳脫。CSP 是 `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`，其他網站不能把它嵌進框架。
 
 ### 8. 定時清理

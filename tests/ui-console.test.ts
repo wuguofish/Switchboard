@@ -6,7 +6,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { startServer, type ServerHandle } from '../server'
 import {
-  draftRecipients, isOwnPagePost, parseSendForm, renderConsolePage, renderUnregisterPage, withRecipientList,
+  draftRecipients, isOwnPagePost, parseSendForm, renderConsolePage, renderInboxPage, renderMailPage,
+  renderUnregisterPage, withRecipientList,
   type ConsoleSession,
 } from '../ui-console'
 
@@ -38,7 +39,7 @@ describe('console form and page', () => {
   })
 
   test('no kind is ticked unless the person ticks it', () => {
-    const html = renderConsolePage({ human_name: 'human', sessions: [session({})], offline_statuses: [], inbox: [] })
+    const html = renderConsolePage({ human_name: 'human', sessions: [session({})], offline_statuses: [], unread_count: 0 })
     expect(html).toContain('name="kind" value="claude_code">')
     expect(html).not.toContain('checked')
   })
@@ -50,13 +51,15 @@ describe('console form and page', () => {
 
   test('names, statuses and mail are escaped on both pages', () => {
     const hostile = '<img src=x onerror=alert(1)>"'
+    const hostileMail = { id: hostile, sender_id: hostile, sender_alias: hostile, sender_kind: hostile, content: hostile, created_at: '2026-12-15T09:00:00.000Z', read_at: null, via_external_send: 0, via_peer: 0 }
     const html = renderConsolePage({
       human_name: hostile,
       sessions: [session({ id: hostile, alias: hostile, kind: hostile, status: hostile })],
       offline_statuses: [{ alias: hostile, status: hostile, updated_at: '2026-12-15T09:00:00.000Z' }],
-      inbox: [{ sender_alias: hostile, sender_kind: hostile, content: hostile, created_at: '2026-12-15T09:00:00.000Z', read_at: null, via_external_send: 0, via_peer: 0 }],
+      unread_count: 1,
       draft: { message: `</textarea>${hostile}`, session_ids: [], kinds: [] },
     }) + renderUnregisterPage(session({ id: hostile, alias: hostile, kind: hostile, status: hostile }))
+      + renderInboxPage([hostileMail]) + renderMailPage(hostileMail, true)
     expect(html).not.toContain('<img')
     expect(html).not.toContain('</textarea><')
     expect(html).not.toContain('alert(1)>')
@@ -143,23 +146,60 @@ describe('console routes', () => {
     expect(mail).toMatchObject({ sender_kind: 'human', is_broadcast: false, content: 'for claude' })
   })
 
-  test('a session replies to the name on the tag and the reply shows in the console until marked read', async () => {
+  test('a reply waits in the inbox as one line, and opening it shows it whole and marks it read', async () => {
     const alpha = await connect('alpha')
     await post('/ui/send', [['message', 'status?'], ['kind', 'claude_code']])
-    await call(alpha, 'send', { to: 'operator', message: 'done <b>' })
+    await call(alpha, 'send', { to: 'operator', message: '# done <b>\n\nsecond paragraph' })
+    const alphaId = (await roster())[0]!.session_id
 
-    const page = await (await fetch(`${BASE}/ui`)).text()
-    expect(page).toContain('done &lt;b&gt;')
-    expect(page).toContain('1 封未讀')
+    expect(await (await fetch(`${BASE}/ui`)).text()).toContain('收件匣（1 封未讀）')
+    const inbox = await (await fetch(`${BASE}/ui/inbox`)).text()
+    expect(inbox).toContain('# done &lt;b&gt;')
+    expect(inbox).not.toContain('second paragraph')
+    expect(inbox).toContain('<span class="unread">未讀</span>')
+    const id = /name="id" value="([^"]+)"/.exec(inbox)![1]!
 
-    expect(page).not.toContain('<span class="kind">經 /external/send</span>')
+    // Following the address alone shows the mail and leaves it unread.
+    expect(await (await fetch(`${BASE}/ui/inbox/mail?id=${id}`)).text()).toContain('second paragraph')
+    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).toContain('<span class="unread">未讀</span>')
+
+    const opened = await post('/ui/inbox/open', [['id', id]])
+    expect(opened.status).toBe(303)
+    expect(opened.headers.get('location')).toBe(`/ui/inbox/mail?id=${id}`)
+    const mail = await (await fetch(`${BASE}/ui/inbox/mail?id=${id}`)).text()
+    expect(mail).toContain('<h1>done &lt;b&gt;</h1>')
+    expect(mail).toContain(`href="/ui?to=${alphaId}"`)
+    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).not.toContain('<span class="unread">未讀</span>')
+    expect(await (await fetch(`${BASE}/ui`)).text()).not.toContain('封未讀')
+
+    const reply = await (await fetch(`${BASE}/ui?to=${alphaId}`)).text()
+    expect(reply).toContain(`name="to" value="${alphaId}" checked`)
+  })
+
+  test('mail posted over HTTP under a session name is marked in the inbox, and all can be marked read at once', async () => {
+    const alpha = await connect('alpha')
+    await post('/ui/send', [['message', 'status?'], ['kind', 'claude_code']])
+    await call(alpha, 'send', { to: 'operator', message: 'real reply' })
+    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).not.toContain('<span class="kind">經 /external/send</span>')
 
     await fetch(`${BASE}/external/send`, { method: 'POST', body: JSON.stringify({ from: 'alpha', to: 'operator', message: 'forged reply' }) })
-    expect(await (await fetch(`${BASE}/ui`)).text()).toContain('<span class="kind">經 /external/send</span>')
+    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).toContain('<span class="kind">經 /external/send</span>')
 
     const marked = await post('/ui/inbox/read', [])
-    expect(marked.headers.get('location')).toBe('/ui?note=inbox-read&n=2')
-    expect(await (await fetch(`${BASE}/ui`)).text()).not.toContain('封未讀')
+    expect(marked.headers.get('location')).toBe('/ui/inbox?note=inbox-read&n=2')
+    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).not.toContain('<span class="unread">未讀</span>')
+  })
+
+  test('only mail addressed to the person can be opened from the inbox', async () => {
+    const alpha = await connect('alpha')
+    const beta = await connect('beta')
+    const sent = await call(alpha, 'send', { to: 'beta', message: 'between sessions' })
+
+    const opened = await post('/ui/inbox/open', [['id', sent.message_id]])
+    expect(opened.headers.get('location')).toBe('/ui/inbox')
+    expect((await fetch(`${BASE}/ui/inbox/mail?id=${sent.message_id}`, { redirect: 'manual' })).headers.get('location')).toBe('/ui/inbox')
+    expect((await call(beta, 'read_messages')).messages).toHaveLength(1)
+    expect((await post('/ui/inbox/open', [['id', 'x']], { origin: 'https://evil.example' })).status).toBe(403)
   })
 
   test('the human is not on the roster, cannot be registered as, and mail forged under its name is marked', async () => {
