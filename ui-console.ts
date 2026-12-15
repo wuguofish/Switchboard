@@ -248,10 +248,20 @@ ${view.sessions.map(session => sessionRowHtml(session, tickedIds.has(session.id)
 }
 
 function mailSenderHtml(mail: HumanMail): string {
-  const sender = mail.sender_alias === null ? '<span class="gone">名字已釋放</span>' : escapeHtml(mail.sender_alias)
-  const kind = mail.sender_kind === null ? '' : ` ${kindHtml(mail.sender_kind)}`
-  const origin = mail.via_peer ? ` ${tagHtml('跨機')}` : mail.via_external_send ? ` ${tagHtml('經 /external/send', 'warn')}` : ''
-  return `${sender}${kind}${origin}`
+  return mail.sender_alias === null ? '<span class="gone">名字已釋放</span>' : escapeHtml(mail.sender_alias)
+}
+
+/** The labels at the right end of a mail's first line: how it travelled, then the sender's kind. */
+function mailLabelsHtml(mail: HumanMail): string {
+  const origin = mail.via_peer ? tagHtml('跨機') : mail.via_external_send ? tagHtml('經 /external/send', 'warn') : ''
+  const kind = mail.sender_kind === null ? '' : kindHtml(mail.sender_kind)
+  return `<span class="labels">${origin}${kind}</span>`
+}
+
+/** A mail's first line: who sent it and when on the left, its labels on the right. */
+function mailHeadHtml(mail: HumanMail, withUnreadMark: boolean): string {
+  const unread = withUnreadMark && mail.read_at === null ? ' <span class="unread">未讀</span>' : ''
+  return `${mailSenderHtml(mail)} <time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time>${unread}${mailLabelsHtml(mail)}`
 }
 
 /** The first line of a mail, cut to fit one row of the inbox. */
@@ -266,7 +276,7 @@ export function renderInboxPage(inbox: HumanMail[], notice?: ConsoleView['notice
   const unread = inbox.filter((mail) => mail.read_at === null).length
   const rows = inbox.map((mail) => `<form method="post" action="/ui/inbox/open">
 <button class="mail-row${mail.read_at === null ? ' unread-row' : ''}" type="submit" name="id" value="${escapeHtml(mail.id)}">
-<span class="mail-head"><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${mailSenderHtml(mail)}${mail.read_at === null ? ' <span class="unread">未讀</span>' : ''}</span>
+<span class="mail-head">${mailHeadHtml(mail, true)}</span>
 <span class="mail-preview">${escapeHtml(previewLine(mail.content))}</span>
 </button>
 </form>`).join('\n')
@@ -283,7 +293,7 @@ export function renderMailPage(mail: HumanMail, canReply: boolean): string {
     : '<p class="hint">寄件人已經不在名冊上，沒辦法從操作台回信。</p>'
   return page('Switchboard 收件匣', `<h1>收件匣</h1>
 <article>
-<header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${mailSenderHtml(mail)}</header>
+<header class="mail-head">${mailHeadHtml(mail, false)}</header>
 <div class="md">${renderMailMarkdown(mail.content)}</div>
 </article>
 ${reply}`, 'inbox')
@@ -330,7 +340,7 @@ export function renderUnregisterPage(session: ConsoleSession): string {
 <p>註銷會放掉這個名字，名冊不再列它，寄給這個名字的信也送不到。<br>還沒讀的信留在資料庫裡。</p>
 <p>${consequence}</p>
 <form method="post" action="/ui/unregister">
-<p><button class="danger" type="submit" name="id" value="${escapeHtml(session.id)}">確定註銷</button></p>
+<p class="choice"><a class="quiet" href="/ui">返回操作台</a><button class="danger" type="submit" name="id" value="${escapeHtml(session.id)}">確定註銷</button></p>
 </form>`, 'console')
 }
 

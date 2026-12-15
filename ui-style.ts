@@ -54,6 +54,9 @@ button, label, input { cursor: pointer; }
 button { background: var(--accent); color: var(--paper); font-weight: 700; padding: .65rem 1.25rem; border: none; border-radius: .5rem; }
 button:hover { filter: brightness(1.12); }
 button.danger { background: var(--signal); }
+.choice { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+a.quiet { padding: .65rem 1.25rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--paper); color: var(--ink); font-weight: 700; text-decoration: none; }
+a.quiet:hover { border-color: var(--muted); }
 input { width: 1.12rem; height: 1.12rem; margin: 0; accent-color: var(--accent); flex: none; }
 .sheet, article, dl, .notice { border: 1px solid var(--line); background: var(--paper); box-shadow: var(--shadow); border-radius: .85rem; }
 .desk { counter-reset: picked; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 2rem; align-items: start; }
@@ -123,6 +126,8 @@ dd { margin: 0 0 1rem; }
 .unread-row { background: var(--wash); box-shadow: inset .25rem 0 var(--stamp); }
 .mail-row:hover, .person:hover { background: color-mix(in srgb, var(--accent) 6%, var(--paper)); filter: none; }
 time { order: 1; margin-left: auto; font-weight: 400; font-variant-numeric: tabular-nums; }
+.mail-head time { order: 0; margin-left: 0; }
+.labels { margin-left: auto; display: flex; align-items: center; gap: .375rem; }
 .mail-preview { display: block; margin-top: .25rem; font-size: .875rem; color: color-mix(in srgb, var(--ink) 72%, var(--muted)); }
 .mail-row { padding: .9rem 1.25rem; }
 article { margin-top: 1.25rem; padding: 1.5rem; }
@@ -144,5 +149,6 @@ article { margin-top: 1.25rem; padding: 1.5rem; }
   .person label { padding-left: .7rem; gap: .5rem; }
   article, .mail-row { padding: 1rem; }
   time { width: 100%; }
+  .mail-head time { width: auto; }
 }
 `
