@@ -1,0 +1,453 @@
+/**
+ * Shared state, atomic locks, backoff tracking, and host transcript adoption
+ * verification for the Antigravity CLI (`agy`) Switchboard client (#58).
+ *
+ * Host-specific behaviors isolated here (verified on `agy cli-1.5.30`):
+ *   - `isDeliveryAdoptedInTranscript`: checks the single expected step index in
+ *     `transcript_full.jsonl` for `{ source: "SYSTEM_SDK", type: "SYSTEM_MESSAGE", status: "DONE" }`
+ *     carrying our unique `[switchboard-delivery-id: <uuid>]` marker.
+ *   - If a future `agy` release changes that format, verification safely returns
+ *     `false` and per-message attempt tracking degrades after `MAX_INJECT_ATTEMPTS`
+ *     into bounded count-only reminders instead of dropping mail or spamming full bodies.
+ */
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'fs'
+import { homedir } from 'os'
+import { dirname, join } from 'path'
+import { randomUUID } from 'crypto'
+import { inboxDeliveryTextWithPreamble, type InboxDelivery } from '../../inbox-delivery'
+
+export const MAX_INJECT_ATTEMPTS = 3
+export const BASE_BACKOFF_MS = 5_000
+export const MAX_BACKOFF_MS = 300_000
+
+export function defaultStateDir(): string {
+  return (process.env.SWITCHBOARD_POLLER_STATE_DIR || join(homedir(), '.claude')).replace(/\\/g, '/')
+}
+
+export function defaultDaemonUrl(): string {
+  return (process.env.SWITCHBOARD_URL || 'http://127.0.0.1:9876').replace(/\/+$/, '')
+}
+
+export function sanitizeId(id: string): string {
+  return id.replace(/[^a-zA-Z0-9._-]/g, '_')
+}
+
+export function deliveryMarker(deliveryId: string): string {
+  return `[switchboard-delivery-id: ${deliveryId}]`
+}
+
+/**
+ * Build the exact `systemMessage` text injected by `PreInvocation`.
+ *
+ * Order is security-critical (#58 maintainer decision):
+ *   1. `inboxDeliveryTextWithPreamble(delivery)` — Switchboard's fixed English
+ *      preamble first, followed by escaped `<switchboard ...>` message blocks.
+ *   2. Hook-generated `deliveryId` marker outside the tags (contains zero
+ *      sender/message text).
+ *   3. Optional fixed hook-generated watcher reminder (zero message text).
+ */
+export function formatInjectedDelivery(
+  delivery: InboxDelivery,
+  deliveryId: string,
+  extraFixedNotice?: string,
+): string {
+  const parts = [
+    inboxDeliveryTextWithPreamble(delivery),
+    deliveryMarker(deliveryId),
+  ]
+  if (extraFixedNotice) parts.push(extraFixedNotice)
+  return parts.join('\n\n')
+}
+
+/**
+ * Single centralized parser for `agy` transcript adoption (`cli-1.5.30`).
+ *
+ * Scans the entire file so duplicate records at the same `step_index` (either
+ * valid-then-invalid or invalid-then-valid) are always rejected.
+ *
+ * Step position rule:
+ *   - Observed on `cli-1.5.30` across all live injection routes — normal user
+ *     turns, background-task wake turns (where `SYSTEM_SDK` lands at
+ *     `expectedStepIndex` and the background completion `source: "SYSTEM"` step
+ *     follows at `expectedStepIndex + 1`), `Stop` continuations (where `Stop`'s
+ *     `source: "SYSTEM"` step was already flushed at `expectedStepIndex - 1`),
+ *     and post-tool `invocationNum > 0` turns — the host writes our
+ *     `PreInvocation` `SYSTEM_SDK` injection directly at `expectedStepIndex`
+ *     (`initialNumSteps`).
+ *   - Defensive tolerance (future-proofing, not observed on `cli-1.5.30`):
+ *     contiguous host `source: "SYSTEM"` steps at `[expectedStepIndex, matchedStepIndex)`
+ *     are permitted in case a future `agy` release or concurrent system event
+ *     flushes a `SYSTEM` step ahead of `SYSTEM_SDK`. Any non-`SYSTEM` step
+ *     (such as `USER_EXPLICIT` or `MODEL`) preceding `matchedStepIndex` is
+ *     rejected so a late `PostInvocation` can never cross into a later invocation.
+ */
+export function isDeliveryAdoptedInTranscript(
+  transcriptPath: string | null | undefined,
+  expectedStepIndex: number,
+  deliveryId: string,
+): boolean {
+  if (!transcriptPath || typeof transcriptPath !== 'string') return false
+  if (!Number.isSafeInteger(expectedStepIndex) || expectedStepIndex < 0) return false
+  if (!deliveryId) return false
+  if (!existsSync(transcriptPath)) return false
+
+  let raw: string
+  try {
+    raw = readFileSync(transcriptPath, 'utf8')
+  } catch {
+    return false
+  }
+
+  const marker = deliveryMarker(deliveryId)
+  const recordsByStep = new Map<number, Array<Record<string, unknown>>>()
+  let markerMatchCount = 0
+  let matchedStepIndex: number | null = null
+
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let record: Record<string, unknown>
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
+      record = parsed as Record<string, unknown>
+    } catch {
+      continue
+    }
+
+    const idx = record.step_index
+    if (!Number.isSafeInteger(idx) || (idx as number) < 0) continue
+    const stepIdx = idx as number
+    const bucket = recordsByStep.get(stepIdx) ?? []
+    bucket.push(record)
+    recordsByStep.set(stepIdx, bucket)
+
+    if (
+      stepIdx >= expectedStepIndex &&
+      record.source === 'SYSTEM_SDK' &&
+      record.type === 'SYSTEM_MESSAGE' &&
+      record.status === 'DONE' &&
+      typeof record.content === 'string' &&
+      record.content.includes(marker)
+    ) {
+      markerMatchCount++
+      matchedStepIndex = stepIdx
+    }
+  }
+
+  if (markerMatchCount !== 1 || matchedStepIndex === null) return false
+
+  // Every step from expectedStepIndex..matchedStepIndex must appear uniquely
+  // (exactly 1 line per step_index). On cli-1.5.30 matchedStepIndex === expectedStepIndex;
+  // allowing s < matchedStepIndex when source === 'SYSTEM' is defensive tolerance only.
+  for (let s = expectedStepIndex; s <= matchedStepIndex; s++) {
+    const bucket = recordsByStep.get(s)
+    if (!bucket || bucket.length !== 1) return false
+    if (s < matchedStepIndex && bucket[0]!.source !== 'SYSTEM') {
+      return false
+    }
+  }
+
+  return true
+}
+
+export function writeJsonAtomic(filePath: string, data: unknown): void {
+  const dir = dirname(filePath)
+  mkdirSync(dir, { recursive: true })
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+  writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8')
+  renameSync(tmpPath, filePath)
+}
+
+// --- Non-overwritable per-attempt delivery snapshots ---
+
+export interface DeliveryAttempt {
+  deliveryId: string
+  conversationId: string
+  invocationNum: number
+  expectedStepIndex: number
+  generation: number
+  messageIds: string[]
+  createdAtMs: number
+}
+
+function attemptsDir(stateDir: string, conversationId: string): string {
+  return join(stateDir, 'agy-attempts', sanitizeId(conversationId))
+}
+
+function attemptFilePath(stateDir: string, conversationId: string, deliveryId: string): string {
+  return join(attemptsDir(stateDir, conversationId), `attempt-${sanitizeId(deliveryId)}.json`)
+}
+
+/**
+ * Persist an immutable snapshot for one `PreInvocation` injection attempt using
+ * exclusive creation (`wx`), so a later `PreInvocation` can never overwrite an
+ * earlier in-flight snapshot.
+ */
+export function createDeliveryAttempt(
+  stateDir: string,
+  attempt: DeliveryAttempt,
+): void {
+  const dir = attemptsDir(stateDir, attempt.conversationId)
+  mkdirSync(dir, { recursive: true })
+  const path = attemptFilePath(stateDir, attempt.conversationId, attempt.deliveryId)
+  writeFileSync(path, JSON.stringify(attempt, null, 2), { encoding: 'utf8', flag: 'wx' })
+}
+
+export function listDeliveryAttempts(
+  stateDir: string,
+  conversationId: string,
+): DeliveryAttempt[] {
+  const dir = attemptsDir(stateDir, conversationId)
+  if (!existsSync(dir)) return []
+  const results: DeliveryAttempt[] = []
+  let entries: string[]
+  try {
+    entries = readdirSync(dir)
+  } catch {
+    return []
+  }
+  for (const entry of entries) {
+    if (!entry.startsWith('attempt-') || !entry.endsWith('.json')) continue
+    try {
+      const parsed = JSON.parse(readFileSync(join(dir, entry), 'utf8'))
+      if (
+        typeof parsed?.deliveryId === 'string' &&
+        parsed?.conversationId === conversationId &&
+        Number.isSafeInteger(parsed?.invocationNum) &&
+        Number.isSafeInteger(parsed?.expectedStepIndex) &&
+        Number.isSafeInteger(parsed?.generation) &&
+        Array.isArray(parsed?.messageIds)
+      ) {
+        results.push(parsed as DeliveryAttempt)
+      }
+    } catch {
+      // Ignore corrupt or concurrently deleted files.
+    }
+  }
+  return results
+}
+
+export function findMatchingAttempts(
+  stateDir: string,
+  conversationId: string,
+  invocationNum: number,
+  expectedStepIndex: number,
+): DeliveryAttempt[] {
+  return listDeliveryAttempts(stateDir, conversationId).filter(
+    (a) => a.invocationNum === invocationNum && a.expectedStepIndex === expectedStepIndex,
+  )
+}
+
+export function removeDeliveryAttempt(
+  stateDir: string,
+  conversationId: string,
+  deliveryId: string,
+): void {
+  const path = attemptFilePath(stateDir, conversationId, deliveryId)
+  try {
+    rmSync(path, { force: true })
+  } catch {}
+}
+
+export function pruneStaleDeliveryAttempts(
+  stateDir: string,
+  conversationId: string,
+  nowMs: number,
+  maxAgeMs = 10 * 60_000,
+): void {
+  for (const attempt of listDeliveryAttempts(stateDir, conversationId)) {
+    if (nowMs - attempt.createdAtMs > maxAgeMs) {
+      removeDeliveryAttempt(stateDir, conversationId, attempt.deliveryId)
+    }
+  }
+}
+
+// --- Persistent per-conversation backoff & degradation state ---
+
+export interface AgySessionState {
+  conversationId: string
+  /** Per-message injection count across turns; preserved when new mail arrives, cleared only when read. */
+  attemptsByMessageId: Record<string, number>
+  /** Sorted comma-joined IDs of the unread batch already reminded in degraded mode. */
+  remindedDegradedSignature: string | null
+  /** Consecutive degraded/stalled cycles without read progress. */
+  stalledCount: number
+  /** Epoch ms until which Stop hook and watcher back off when unread count has not grown. */
+  backoffUntilMs: number
+  /** Unread count at the time backoff was set. */
+  lastStalledUnreadCount: number
+  /** Diagnostic reason when auto-injection degrades. */
+  degradedReason: string | null
+}
+
+function sessionStatePath(stateDir: string, conversationId: string): string {
+  return join(stateDir, `agy-session-${sanitizeId(conversationId)}.json`)
+}
+
+export function emptySessionState(conversationId: string): AgySessionState {
+  return {
+    conversationId,
+    attemptsByMessageId: {},
+    remindedDegradedSignature: null,
+    stalledCount: 0,
+    backoffUntilMs: 0,
+    lastStalledUnreadCount: 0,
+    degradedReason: null,
+  }
+}
+
+export function loadSessionState(stateDir: string, conversationId: string): AgySessionState {
+  const path = sessionStatePath(stateDir, conversationId)
+  if (!existsSync(path)) return emptySessionState(conversationId)
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null) return emptySessionState(conversationId)
+    const rawAttempts = parsed.attemptsByMessageId
+    const attemptsByMessageId: Record<string, number> = {}
+    if (typeof rawAttempts === 'object' && rawAttempts !== null && !Array.isArray(rawAttempts)) {
+      for (const [k, v] of Object.entries(rawAttempts)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+          attemptsByMessageId[k] = v
+        }
+      }
+    }
+    return {
+      conversationId,
+      attemptsByMessageId,
+      remindedDegradedSignature: typeof parsed.remindedDegradedSignature === 'string' ? parsed.remindedDegradedSignature : null,
+      stalledCount: Number.isSafeInteger(parsed.stalledCount) && parsed.stalledCount >= 0 ? parsed.stalledCount : 0,
+      backoffUntilMs: typeof parsed.backoffUntilMs === 'number' && Number.isFinite(parsed.backoffUntilMs) ? parsed.backoffUntilMs : 0,
+      lastStalledUnreadCount: Number.isSafeInteger(parsed.lastStalledUnreadCount) && parsed.lastStalledUnreadCount >= 0
+        ? parsed.lastStalledUnreadCount
+        : 0,
+      degradedReason: typeof parsed.degradedReason === 'string' ? parsed.degradedReason : null,
+    }
+  } catch {
+    return emptySessionState(conversationId)
+  }
+}
+
+export function saveSessionState(stateDir: string, state: AgySessionState): void {
+  writeJsonAtomic(sessionStatePath(stateDir, state.conversationId), state)
+}
+
+export function messageBatchSignature(messageIds: string[]): string {
+  return [...new Set(messageIds)].sort().join(',')
+}
+
+export function computeBackoffMs(stalledCount: number): number {
+  const exp = Math.max(0, Math.min(stalledCount - 1, 10))
+  return Math.min(BASE_BACKOFF_MS * (2 ** exp), MAX_BACKOFF_MS)
+}
+
+// --- Atomic watcher PID + token lock ---
+
+export interface WatcherLock {
+  pid: number
+  token: string
+  conversationId: string
+  startedAt: string
+}
+
+function watcherLockPath(stateDir: string, conversationId: string): string {
+  return join(stateDir, `agy-watch-${sanitizeId(conversationId)}.lock.json`)
+}
+
+export function defaultIsPidAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err: any) {
+    return err?.code === 'EPERM'
+  }
+}
+
+export function readWatcherLock(stateDir: string, conversationId: string): WatcherLock | null {
+  const path = watcherLockPath(stateDir, conversationId)
+  if (!existsSync(path)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'))
+    if (
+      Number.isSafeInteger(parsed?.pid) &&
+      typeof parsed?.token === 'string' &&
+      parsed?.conversationId === conversationId
+    ) {
+      return parsed as WatcherLock
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+export function isWatcherHealthy(
+  stateDir: string,
+  conversationId: string,
+  isPidAlive: (pid: number) => boolean = defaultIsPidAlive,
+): boolean {
+  const lock = readWatcherLock(stateDir, conversationId)
+  if (!lock) return false
+  return isPidAlive(lock.pid)
+}
+
+/**
+ * Supersede any older watcher for `conversationId` and atomically claim the lock
+ * under a fresh token. Returning the token lets cleanup verify ownership before
+ * unlinking so a dying old watcher can never delete the new watcher's lock.
+ */
+export function acquireWatcherLock(
+  stateDir: string,
+  conversationId: string,
+  opts: {
+    pid?: number
+    isPidAlive?: (pid: number) => boolean
+    killPid?: (pid: number) => void
+  } = {},
+): WatcherLock {
+  const pid = opts.pid ?? process.pid
+  const isPidAlive = opts.isPidAlive ?? defaultIsPidAlive
+  const killPid = opts.killPid ?? ((targetPid: number) => {
+    try {
+      process.kill(targetPid)
+    } catch {}
+  })
+
+  const existing = readWatcherLock(stateDir, conversationId)
+  if (existing && existing.pid !== pid && isPidAlive(existing.pid)) {
+    killPid(existing.pid)
+  }
+
+  const lock: WatcherLock = {
+    pid,
+    token: randomUUID(),
+    conversationId,
+    startedAt: new Date().toISOString(),
+  }
+  writeJsonAtomic(watcherLockPath(stateDir, conversationId), lock)
+  return lock
+}
+
+export function releaseWatcherLockIfOwned(
+  stateDir: string,
+  conversationId: string,
+  token: string,
+): boolean {
+  const current = readWatcherLock(stateDir, conversationId)
+  if (!current || current.token !== token) return false
+  try {
+    rmSync(watcherLockPath(stateDir, conversationId), { force: true })
+    return true
+  } catch {
+    return false
+  }
+}

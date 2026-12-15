@@ -251,6 +251,10 @@ A Codex thread is a peer like a Claude Code session and uses the same MCP tools.
 
 An OpenCode (2.x) session is a peer like a Claude Code session and uses the same MCP tools; no plugin is needed. All sessions of one OpenCode service share a single MCP connection, and OpenCode names the calling session in every tool call's `_meta["ai.opencode/sessionID"]`; the daemon acts for that session and never binds the connection. A session registers itself with `register()`, its alias follows its title, and with `SWITCHBOARD_OPENCODE_SERVICE_FILE` set, mail for it is queued as a turn through the OpenCode background service (`POST /api/session/{id}/prompt`, `delivery: "queue"`) with one delivery preamble followed by the tagged messages. Setup, the text to give OpenCode and the upgrade from 1.x are in [`clients/opencode/`](clients/opencode/README.md) (zh-TW).
 
+## Wire up Antigravity
+
+An Antigravity CLI (`agy`) top-level conversation uses the same MCP tools while keeping its interactive TUI. Antigravity identifies the calling conversation in every tool call's `_meta["antigravity.google/conversation_id"]` (subagent calls are refused); a conversation registers with `register(role="<name>")` without `client_kind` or `client_session_id`. Because `agy` has no external push server yet, `clients/antigravity/watch.ts` runs as a one-shot background `/poll` doorbell that exits with a fixed count line on new mail to wake the idle TUI, while `clients/antigravity/hook.ts` performs two-phase zero-wait `deliver=1` injection and transcript-verified `POST /messages/ack`. Setup, hook config, and version caveats (`cli-1.5.30`) are in [`clients/antigravity/`](clients/antigravity/README.md) (zh-TW).
+
 ## MCP tools
 
 Each tool takes JSON arguments; responses are JSON inside a `content[0].text` text block.
@@ -437,6 +441,9 @@ consume the inbox without touching SQLite or retriggering on already-read mail.
   plugin. Sessions register themselves with the MCP tools, their names follow
   their titles, and the daemon wakes them through the OpenCode background
   service (`SWITCHBOARD_OPENCODE_SERVICE_FILE`). See its README (zh-TW).
+- **`clients/antigravity/`** — Bun lifecycle hook (`hook.ts`), one-shot `/poll`
+  doorbell (`watch.ts`), and setup instructions for Antigravity CLI (`agy`).
+  See its README (zh-TW).
 
 ## Retention & cleanup
 
@@ -496,7 +503,7 @@ switchboard-daemon.example.cmd   # template for the script that task runs
 start-daemon.ps1         # launches the daemon detached in the background
 switchboard-service.example.xml  # WinSW template for the Windows service
 switchboard.service.example      # systemd user-service template for Linux
-clients/                 # bundled clients: cc-channel, opencode and codex (instructions only)
+clients/                 # bundled clients: cc-channel, antigravity, opencode and codex
 skills/                  # switchboard-collaboration skill for Claude Code
 docs/                    # spec of current behaviour (zh-TW), feature specs, plans
 tests/                   # bun:test suites

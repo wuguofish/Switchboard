@@ -230,6 +230,10 @@ Codex 的 thread 是跟 Claude Code session 一樣的同伴，用同一套 MCP �
 
 OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同一套 MCP 工具，不需要外掛。同一支 OpenCode 背景服務的 session 共用一條 MCP 連線，OpenCode 在每次工具呼叫的 `_meta["ai.opencode/sessionID"]` 帶上是哪個 session，daemon 依此決定是誰在呼叫，連線本身不綁定。session 用 `register()` 註冊自己，名字跟著標題；daemon 設了 `SWITCHBOARD_OPENCODE_SERVICE_FILE` 的話，信到時經背景服務（`POST /api/session/{id}/prompt`，`delivery: "queue"`）在那個 session 上開一輪，每輪先放一段投遞說明，再列出這批信的寄件人標籤與內文。設定、給 OpenCode 讀的說明與從 1.x 升級的步驟在 [`clients/opencode/`](clients/opencode/README.md)。
 
+## 接 Antigravity
+
+Antigravity CLI（`agy`）的頂層對話同樣使用同一套 MCP 工具並保留互動 TUI。Antigravity 在每次工具呼叫的 `_meta["antigravity.google/conversation_id"]` 自動帶上對話身分（子代理呼叫會被拒絕），對話用 `register(role="<名字>")` 註冊自己，不帶 `client_kind` 與 `client_session_id`。因 `agy` 尚無外部 push 服務，閒置時由 `clients/antigravity/watch.ts` 以非 daemon 背景任務長輪詢 `/poll` 並在有信時印固定件數退出以喚醒 TUI，再由 `clients/antigravity/hook.ts` 執行零等待 `deliver=1` 取信注入與 transcript 採納核對後的 `POST /messages/ack`。安裝設定與 `cli-1.5.30` 實測限制見 [`clients/antigravity/`](clients/antigravity/README.md)。
+
 ## MCP 工具
 
 每個工具接 JSON 參數，回應是包在 `content[0].text` text block 裡的 JSON 字串。
@@ -392,6 +396,8 @@ generation/identity 驗證身分、讀取並標記自己未讀訊息的途徑。
 - **`clients/opencode/`** —— 只有說明：OpenCode 2.x 不需要外掛。session 自己用 MCP
   工具註冊，名字跟著標題，信到時 daemon 經 OpenCode 背景服務叫醒它
   （`SWITCHBOARD_OPENCODE_SERVICE_FILE`）。安裝與升級見該目錄的 README。
+- **`clients/antigravity/`** —— 給 Antigravity CLI（`agy`）用的兩段式投遞 Hook
+  （`hook.ts`）、一次性背景 `/poll` 門鈴（`watch.ts`）與安裝說明。見該目錄的 README。
 
 ## 保留 & 清理
 
@@ -446,7 +452,7 @@ install-task.ps1         # 註冊 Windows 排程（舊做法）
 start-daemon.ps1         # 背景啟動 daemon
 switchboard-service.example.xml  # Windows 服務的 WinSW 設定範本
 switchboard.service.example      # Linux 的 systemd user service 範本
-clients/                 # 內附用戶端：cc-channel；opencode、codex 只有說明
+clients/                 # 內附用戶端：cc-channel、antigravity；opencode、codex 只有說明
 skills/                  # 給 Claude Code 的 switchboard-collaboration skill
 docs/                    # 現況規格、各功能的開發規格與計畫
 tests/                   # bun:test 測試集
