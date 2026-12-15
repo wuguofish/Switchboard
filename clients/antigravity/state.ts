@@ -177,22 +177,13 @@ export interface WriteJsonAtomicOptions {
   sleepSyncImpl?: (ms: number) => void
 }
 
-function defaultSleepSync(ms: number): void {
-  if (ms <= 0) return
-  if (typeof Bun !== 'undefined' && typeof Bun.sleepSync === 'function') {
-    Bun.sleepSync(ms)
-    return
-  }
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-}
-
 export function writeJsonAtomic(
   filePath: string,
   data: unknown,
   opts: WriteJsonAtomicOptions = {},
 ): void {
   const rename = opts.renameImpl ?? renameSync
-  const sleepSync = opts.sleepSyncImpl ?? defaultSleepSync
+  const sleepSync = opts.sleepSyncImpl ?? Bun.sleepSync
   const dir = dirname(filePath)
   mkdirSync(dir, { recursive: true })
   const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
@@ -408,7 +399,9 @@ const heldSessionLocks = new Set<string>()
 
 // SQLite's immediate transaction supplies an OS-backed, crash-released
 // cross-process mutex. Keep the existing JSON format and hold this only for
-// synchronous local work, never while polling, sleeping or acknowledging.
+// synchronous local file reads/writes (the only pause inside the lock is
+// writeJsonAtomic's bounded <=200ms EPERM/EACCES rename retry), never across
+// network I/O, polling, backoff sleeps, or acknowledgements.
 // Re-entrant calls within the same synchronous transaction reuse the outer lock.
 export function withSessionLock<T>(stateDir: string, conversationId: string, work: () => T): T {
   mkdirSync(stateDir, { recursive: true })
@@ -446,15 +439,26 @@ function watcherLockPath(stateDir: string, conversationId: string): string {
   return join(stateDir, `agy-watch-${sanitizeId(conversationId)}.lock.json`)
 }
 
+/**
+ * Returns `false` only when the lock file is missing/unreadable or holds a
+ * different token. If the session mutex itself cannot be acquired within
+ * `busy_timeout` (`SQLITE_BUSY`), keep ownership (`true` while the lock file
+ * still exists) rather than falsely terminating an active watcher.
+ */
 export function ownsWatcherLock(stateDir: string, conversationId: string, token: string): boolean {
-  if (!existsSync(stateDir)) return false
+  const lockPath = watcherLockPath(stateDir, conversationId)
+  if (!existsSync(lockPath)) return false
   try {
     return withSessionLock(stateDir, conversationId, () => {
-      const record = JSON.parse(readFileSync(watcherLockPath(stateDir, conversationId), 'utf8'))
-      return record.token === token && record.conversationId === conversationId
+      try {
+        const record = JSON.parse(readFileSync(lockPath, 'utf8'))
+        return record.token === token && record.conversationId === conversationId
+      } catch {
+        return false
+      }
     })
   } catch {
-    return false
+    return existsSync(lockPath)
   }
 }
 

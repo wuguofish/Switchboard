@@ -995,4 +995,33 @@ test('ownsWatcherLock serializes behind withSessionLock across processes and re-
     if (writer.exitCode === null) writer.kill()
     await writer.exited
   }
+
+  // If another process holds withSessionLock past SQLITE busy_timeout (2000ms),
+  // ownsWatcherLock must NOT treat SQLITE_BUSY as losing ownership (`false`).
+  const busyConvId = 'lock-busy-timeout'
+  const heldToken = acquireWatcherLock(stateDir, busyConvId)
+  const busyFlag = join(stateDir, 'busy-lock-held')
+  const longHolder = Bun.spawn([
+    process.execPath,
+    '-e',
+    `import { writeFileSync } from 'fs';
+     import { withSessionLock } from '${stateModule}';
+     withSessionLock(${JSON.stringify(stateDir)}, ${JSON.stringify(busyConvId)}, () => {
+       writeFileSync(${JSON.stringify(busyFlag)}, '');
+       Bun.sleepSync(2_600);
+     });`,
+  ], { stdout: 'pipe', stderr: 'pipe' })
+
+  try {
+    const deadline = Date.now() + 3_000
+    while (!existsSync(busyFlag) && Date.now() < deadline) await Bun.sleep(10)
+    expect(existsSync(busyFlag)).toBe(true)
+
+    expect(ownsWatcherLock(stateDir, busyConvId, heldToken)).toBe(true)
+    expect(await longHolder.exited).toBe(0)
+    expect(ownsWatcherLock(stateDir, busyConvId, heldToken)).toBe(true)
+  } finally {
+    if (longHolder.exitCode === null) longHolder.kill()
+    await longHolder.exited
+  }
 })
