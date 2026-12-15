@@ -13,8 +13,9 @@
 import type { Database } from 'bun:sqlite'
 import type { OnlineReason } from './online'
 import { nowUtc, toTaipeiISOString } from './time'
+import { escapeHtml } from './html'
 import { MAIL_MARKDOWN_STYLE, renderMailMarkdown } from './mail-markdown'
-import { escapeHtml, hasLoopbackHost } from './ui-messages'
+import { hasLoopbackHost } from './ui-messages'
 
 export const HUMAN_INBOX_LIMIT = 30
 export const MESSAGE_MAX_LENGTH = 20_000

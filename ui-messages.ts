@@ -7,6 +7,7 @@
  */
 
 import type { Database } from 'bun:sqlite'
+import { escapeHtml } from './html'
 import { MAIL_MARKDOWN_STYLE, renderMailMarkdown } from './mail-markdown'
 import { toTaipeiISOString } from './time'
 
@@ -103,15 +104,6 @@ const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i
  */
 export function hasLoopbackHost(req: Request): boolean {
   return LOOPBACK_HOST_RE.test(req.headers.get('host') ?? new URL(req.url).host)
-}
-
-export function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
 }
 
 /** `2026-12-15T17:21:50.123+08:00` shown as `12-15 17:21:50`. */
