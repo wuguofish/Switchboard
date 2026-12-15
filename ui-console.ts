@@ -280,11 +280,11 @@ export function renderInboxPage(inbox: HumanMail[], notice?: ConsoleView['notice
 <span class="mail-preview">${escapeHtml(previewLine(mail.content))}</span>
 </button>
 </form>`).join('\n')
-  const markAll = unread === 0 ? '' : `<form method="post" action="/ui/inbox/read"><p><button type="submit">${unread} 封未讀，全部標成已讀</button></p></form>`
-  return page('Switchboard 收件匣', `<div class="heading"><h1>收件匣</h1>${markAll}</div>
+  const markAll = unread === 0 ? '' : `<form method="post" action="/ui/inbox/read"><button type="submit">${unread} 封未讀，全部標成已讀</button></form>`
+  return page('Switchboard 收件匣', `<h1>收件匣</h1>
 ${notice ? `<p class="notice ${notice.ok ? 'ok' : 'bad'}">${escapeHtml(notice.text)}</p>` : ''}
-<p class="hint">最近 ${HUMAN_INBOX_LIMIT} 封來信 · 開啟即標為已讀，7 天後清除。<br>經 /external/send 寄來的信，寄件人名稱未經驗證。</p>
-<div class="sheet letters">${inbox.length === 0 ? '<p>目前沒有信。</p>' : rows}</div>`, 'inbox', unread)
+<div class="toolbar"><p class="hint">最近 ${HUMAN_INBOX_LIMIT} 封來信 · 開啟即標為已讀，7 天後清除。<br>經 /external/send 寄來的信，寄件人名稱未經驗證。</p>${markAll}</div>
+${inbox.length === 0 ? '<p>目前沒有信。</p>' : `<div class="inbox-list">\n${rows}\n</div>`}`, 'inbox', unread)
 }
 
 export function renderMailPage(mail: HumanMail, canReply: boolean): string {
