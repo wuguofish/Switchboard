@@ -8,7 +8,8 @@
 
 import type { Database } from 'bun:sqlite'
 import { escapeHtml } from './html'
-import { MAIL_MARKDOWN_STYLE, renderMailMarkdown } from './mail-markdown'
+import { kindHtml, page, tagHtml } from './ui-page'
+import { renderMailMarkdown } from './mail-markdown'
 import { toTaipeiISOString } from './time'
 
 export const RECENT_MAIL_LIMIT = 30
@@ -114,7 +115,7 @@ function shortTaipeiTime(utcIso: string): string {
 
 function nameHtml(alias: string | null, kind: string | null): string {
   const name = alias === null ? '<span class="gone">名字已釋放</span>' : escapeHtml(alias)
-  return kind === null ? name : `${name} <span class="kind">${escapeHtml(kind)}</span>`
+  return kind === null ? name : `${name} ${kindHtml(kind)}`
 }
 
 function recipientHtml(recipient: MailRecipient): string {
@@ -126,9 +127,9 @@ function recipientHtml(recipient: MailRecipient): string {
 
 function mailHtml(mail: RecentMail): string {
   const tags = [
-    mail.is_broadcast ? '<span class="tag">廣播</span>' : '',
-    mail.via_peer ? '<span class="tag">跨機</span>' : '',
-    mail.via_external_send ? '<span class="tag">經 /external/send</span>' : '',
+    mail.is_broadcast ? tagHtml('廣播') : '',
+    mail.via_peer ? tagHtml('跨機') : '',
+    mail.via_external_send ? tagHtml('經 /external/send', 'warn') : '',
   ].filter(Boolean).join(' ')
   return `<article>
 <header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${nameHtml(mail.sender_alias, mail.sender_kind)} ${tags}</header>
@@ -137,41 +138,13 @@ function mailHtml(mail: RecentMail): string {
 </article>`
 }
 
-const PAGE_STYLE = `
-:root { color-scheme: light dark; }
-body { font-family: system-ui, "Noto Sans TC", sans-serif; font-size: 1rem; line-height: 1.6; max-width: 56rem; margin: 0 auto; padding: 1rem; }
-h1 { font-size: 1.25rem; margin: 0 0 .25rem; }
-.note { color: GrayText; font-size: .875rem; margin: 0 0 1rem; }
-article { border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: .5rem; padding: .75rem 1rem; margin-bottom: .75rem; }
-header { font-weight: 600; }
-time { font-weight: 400; font-variant-numeric: tabular-nums; margin-right: .5rem; }
-.kind, .tag { font-size: .75rem; font-weight: 400; border: 1px solid color-mix(in srgb, CanvasText 30%, transparent); border-radius: .25rem; padding: 0 .375rem; }
-.gone { font-style: italic; font-weight: 400; color: GrayText; }
-ul.to { list-style: none; margin: .25rem 0 .5rem; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem 1rem; font-size: .875rem; }
-ul.to li::before { content: "→ "; color: GrayText; }
-.unread { color: #b45309; }
-.read { color: GrayText; }
-`
-
 export function renderRecentMailPage(mails: RecentMail[], limit = RECENT_MAIL_LIMIT): string {
   const body = mails.length === 0
     ? '<p>資料庫裡目前沒有信。</p>'
     : mails.map(mailHtml).join('\n')
-  return `<!DOCTYPE html>
-<html lang="zh-Hant">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Switchboard 最新 ${limit} 筆信</title>
-<style>${PAGE_STYLE}${MAIL_MARKDOWN_STYLE}</style>
-</head>
-<body>
-<h1>最新 ${limit} 筆信</h1>
-<p class="note"><a href="/ui">操作台</a></p>
-<p class="note">新的在上面，重新整理頁面看最新的。已讀滿 7 天和被收回的信不在資料庫裡。</p>
-${body}
-</body>
-</html>`
+  return page(`Switchboard 最新 ${limit} 筆信`, `<h1>最新 ${limit} 筆信</h1>
+<p class="hint">重新整理查看新信 · 已讀滿 7 天或已收回的信不會顯示。</p>
+${body}`, 'messages')
 }
 
 /** `GET /ui/messages`: the recent-mail page, for a browser on this machine only. */

@@ -41,7 +41,7 @@ describe('console form and page', () => {
   test('no kind is ticked unless the person ticks it', () => {
     const html = renderConsolePage({ human_name: 'human', sessions: [session({})], offline_statuses: [], unread_count: 0 })
     expect(html).toContain('name="kind" value="claude_code">')
-    expect(html).not.toContain('checked')
+    expect(html).not.toMatch(/<input\b[^>]*\bchecked\b/i)
   })
 
   test('mail to several sessions names them after the untouched message; mail to one is left alone', () => {
@@ -152,7 +152,7 @@ describe('console routes', () => {
     await call(alpha, 'send', { to: 'operator', message: '# done <b>\n\nsecond paragraph' })
     const alphaId = (await roster())[0]!.session_id
 
-    expect(await (await fetch(`${BASE}/ui`)).text()).toContain('收件匣（1 封未讀）')
+    expect(await (await fetch(`${BASE}/ui`)).text()).toContain('收件匣 <b class="badge" aria-label="1 封未讀">1</b>')
     const inbox = await (await fetch(`${BASE}/ui/inbox`)).text()
     expect(inbox).toContain('# done &lt;b&gt;')
     expect(inbox).not.toContain('second paragraph')
@@ -185,10 +185,10 @@ describe('console routes', () => {
     const alpha = await connect('alpha')
     await post('/ui/send', [['message', 'status?'], ['kind', 'claude_code']])
     await call(alpha, 'send', { to: 'operator', message: 'real reply' })
-    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).not.toContain('<span class="kind">經 /external/send</span>')
+    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).not.toContain('<span class="tag warn">經 /external/send</span>')
 
     await fetch(`${BASE}/external/send`, { method: 'POST', body: JSON.stringify({ from: 'alpha', to: 'operator', message: 'forged reply' }) })
-    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).toContain('<span class="kind">經 /external/send</span>')
+    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).toContain('<span class="tag warn">經 /external/send</span>')
 
     const marked = await post('/ui/inbox/read', [])
     expect(marked.headers.get('location')).toBe('/ui/inbox?note=inbox-read&n=2')

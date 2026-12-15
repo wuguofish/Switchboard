@@ -14,7 +14,8 @@ import type { Database } from 'bun:sqlite'
 import type { OnlineReason } from './online'
 import { nowUtc, toTaipeiISOString } from './time'
 import { escapeHtml } from './html'
-import { MAIL_MARKDOWN_STYLE, renderMailMarkdown } from './mail-markdown'
+import { kindHtml, page, tagHtml } from './ui-page'
+import { renderMailMarkdown } from './mail-markdown'
 import { hasLoopbackHost } from './ui-messages'
 
 export const HUMAN_INBOX_LIMIT = 30
@@ -169,68 +170,11 @@ const ONLINE_REASON_TEXT: Record<OnlineReason, string> = {
   waiting: '在線：掛著等信',
   recent: '在線：5 分鐘內報到過',
 }
+const OFFLINE_TEXT = '離線，名字還掛著'
 
 function shortTaipeiTime(utcIso: string): string {
   const taipei = toTaipeiISOString(utcIso)
   return `${taipei.slice(5, 10)} ${taipei.slice(11, 16)}`
-}
-
-const PAGE_STYLE = `
-:root { color-scheme: light dark; --line: color-mix(in srgb, CanvasText 20%, transparent); }
-body { font-family: system-ui, "Noto Sans TC", sans-serif; font-size: 1rem; line-height: 1.6; max-width: 64rem; margin: 0 auto; padding: 1rem; }
-h1 { font-size: 1.25rem; margin: 0; }
-h2 { font-size: 1.0625rem; margin: 2rem 0 .5rem; }
-nav { margin: .25rem 0 1rem; font-size: .875rem; }
-.notice { border-radius: .5rem; padding: .5rem .75rem; margin: 0 0 1rem; border: 1px solid var(--line); }
-.notice.ok { border-color: #15803d; }
-.notice.bad { border-color: #b91c1c; }
-.hint { color: GrayText; font-size: .875rem; margin: .25rem 0 .5rem; }
-table { border-collapse: collapse; width: 100%; font-size: .9375rem; }
-th, td { text-align: left; vertical-align: top; padding: .375rem .5rem; border-bottom: 1px solid var(--line); }
-th { font-weight: 600; font-size: .8125rem; color: GrayText; }
-td.status { overflow-wrap: anywhere; }
-td.state, td.act, button { white-space: nowrap; }
-.kind { font-size: .75rem; border: 1px solid var(--line); border-radius: .25rem; padding: 0 .375rem; white-space: nowrap; }
-.offline, .gone { color: GrayText; }
-.kinds { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin: .75rem 0; }
-textarea { box-sizing: border-box; width: 100%; min-height: 9rem; font: inherit; padding: .5rem; }
-button { font: inherit; padding: .375rem .875rem; cursor: pointer; }
-button.danger { color: #b91c1c; }
-label { cursor: pointer; }
-article { border: 1px solid var(--line); border-radius: .5rem; padding: .625rem .875rem; margin-bottom: .625rem; }
-article header { font-weight: 600; }
-form .mail-row { display: block; width: 100%; text-align: left; white-space: normal; background: none; color: inherit; border: 1px solid var(--line); border-radius: .5rem; padding: .5rem .875rem; margin-bottom: .5rem; }
-.mail-row.unread-row .mail-head { font-weight: 600; }
-.mail-head, .mail-preview { display: block; }
-.mail-head time { font-weight: 400; font-variant-numeric: tabular-nums; margin-right: .5rem; }
-.mail-preview { color: GrayText; font-size: .875rem; overflow-wrap: anywhere; }
-article time { font-weight: 400; font-variant-numeric: tabular-nums; margin-right: .5rem; }
-.unread { color: #b45309; font-weight: 400; font-size: .875rem; }
-form.inline { display: inline; }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
-dt { color: GrayText; }
-dd { margin: 0; overflow-wrap: anywhere; }
-@media (max-width: 40rem) {
-  table, tbody, tr, td { display: block; }
-  thead { display: none; }
-  tr { border-bottom: 1px solid var(--line); padding: .375rem 0; }
-  td { border: 0; padding: .125rem 0; }
-}
-`
-
-function page(title: string, body: string): string {
-  return `<!DOCTYPE html>
-<html lang="zh-Hant">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
-<style>${PAGE_STYLE}${MAIL_MARKDOWN_STYLE}</style>
-</head>
-<body>
-${body}
-</body>
-</html>`
 }
 
 function kindCounts(sessions: ConsoleSession[]): Array<[string, number]> {
@@ -239,17 +183,35 @@ function kindCounts(sessions: ConsoleSession[]): Array<[string, number]> {
   return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b))
 }
 
+/** The lamp and the words for whether a session is reachable right now. */
+function stateHtml(reason: OnlineReason | null): string {
+  const text = reason === null ? OFFLINE_TEXT : ONLINE_REASON_TEXT[reason]
+  return `<span class="state ${reason ?? 'offline'}"><i class="lamp ${reason ?? 'offline'}" aria-hidden="true"></i>${escapeHtml(text)}</span>`
+}
+
 function sessionRowHtml(session: ConsoleSession, ticked: boolean): string {
-  const state = session.online_reason === null
-    ? '<span class="offline">離線，名字還掛著</span>'
-    : escapeHtml(ONLINE_REASON_TEXT[session.online_reason])
   const id = escapeHtml(session.id)
-  return `<tr>
-<td><label><input type="checkbox" name="to" value="${id}"${ticked ? ' checked' : ''}> ${escapeHtml(session.alias)}</label> <span class="kind">${escapeHtml(session.kind)}</span></td>
-<td class="state">${state}<br><span class="offline">最近動作 ${escapeHtml(shortTaipeiTime(session.last_activity))}</span></td>
-<td class="status">${session.status === null ? '' : escapeHtml(session.status)}</td>
-<td class="act"><a href="/ui/unregister?id=${encodeURIComponent(session.id)}">註銷</a></td>
-</tr>`
+  const status = session.status === null ? '' : `\n<span class="status">${escapeHtml(session.status)}</span>`
+  return `<div class="person${session.online_reason === null ? ' off' : ''}" data-kind="${escapeHtml(session.kind)}">
+<label><input class="sr" type="checkbox" name="to" value="${id}"${ticked ? ' checked' : ''}>
+<span><strong>${escapeHtml(session.alias)}</strong>
+<span class="meta">${stateHtml(session.online_reason)}<span class="when">最近動作 ${escapeHtml(shortTaipeiTime(session.last_activity))}</span></span>${status}</span></label>
+<span class="side">${kindHtml(session.kind)}<a href="/ui/unregister?id=${encodeURIComponent(session.id)}" aria-label="註銷 ${escapeHtml(session.alias)}">註銷</a></span>
+</div>`
+}
+
+/** A kind is named inside a CSS selector only when it is plain enough to need no escaping there. */
+const CSS_SAFE_KIND = /^[A-Za-z0-9_-]+$/
+
+/**
+ * The rules that make ticking a whole kind show on the roster: every row of
+ * that kind takes the chosen look and counts as one recipient. The page has
+ * no script, so the roster reacts through these selectors.
+ */
+function kindPickStyle(kinds: string[]): string {
+  return kinds.filter((kind) => CSS_SAFE_KIND.test(kind)).map((kind) =>
+    `.desk:has(input[name="kind"][value="${kind}"]:checked) .person[data-kind="${kind}"]`,
+  ).join(',\n')
 }
 
 function sendSectionHtml(view: ConsoleView): string {
@@ -257,30 +219,38 @@ function sendSectionHtml(view: ConsoleView): string {
   const tickedIds = new Set(view.draft?.session_ids ?? [])
   const tickedKinds = new Set(view.draft?.kinds ?? [])
   const kinds = kindCounts(view.sessions).map(([kind, count]) =>
-    `<label><input type="checkbox" name="kind" value="${escapeHtml(kind)}"${tickedKinds.has(kind) ? ' checked' : ''}> 所有 ${escapeHtml(kind)}（${count}）</label>`,
+    `<label><input class="sr" type="checkbox" name="kind" value="${escapeHtml(kind)}"${tickedKinds.has(kind) ? ' checked' : ''}>${escapeHtml(kind)}（${count}）</label>`,
   ).join('\n')
-  return `<h2>寄信</h2>
-<p class="hint">寄件人顯示為 ${escapeHtml(view.human_name)}，種類 human。寄給超過一個 session 時，信的最後會附上收件人名單。</p>
-<form method="post" action="/ui/send">
-<table>
-<thead><tr><th>收件人</th><th>狀態</th><th>它說自己在做什麼</th><th></th></tr></thead>
-<tbody>
-${view.sessions.map((session) => sessionRowHtml(session, tickedIds.has(session.id))).join('\n')}
-</tbody>
-</table>
-<div class="kinds">
-${kinds}
+  const online = view.sessions.filter(session => session.online_reason !== null).length
+  const pickedByKind = kindPickStyle(kindCounts(view.sessions).map(([kind]) => kind))
+  return `<style>${pickedByKind} { counter-increment: picked; background: var(--wash); box-shadow: inset .24rem 0 var(--accent); }</style>
+<form class="desk" method="post" action="/ui/send">
+<section>
+<div class="heading"><h2>收件人</h2><span class="count">${online} 在線 · 共 ${view.sessions.length} 位</span></div>
+<fieldset class="groups"><legend>按種類群寄</legend>
+<div class="kinds">${kinds}</div>
+</fieldset>
+<div class="sheet roster">
+${view.sessions.map(session => sessionRowHtml(session, tickedIds.has(session.id))).join('\n')}
 </div>
-<p class="hint">勾整個種類會連離線的一起寄；Codex、OpenCode 的 thread 收到信會被叫醒，各用掉一輪額度。</p>
-<textarea name="message" required maxlength="${MESSAGE_MAX_LENGTH}" placeholder="要說明的事">${escapeHtml(view.draft?.message ?? '')}</textarea>
-<p><button type="submit">寄出</button></p>
+</section>
+<section class="write">
+<div class="heading"><h2>寫信</h2></div>
+<div class="sheet letter">
+<div class="from">寄件人　<strong>${escapeHtml(view.human_name)}</strong> ${kindHtml('human')}</div>
+<textarea aria-label="信件內容" name="message" required maxlength="${MESSAGE_MAX_LENGTH}" placeholder="要說明的事…">${escapeHtml(view.draft?.message ?? '')}</textarea>
+<div class="send"><span class="hint">群寄包含離線成員；多人收信時，信末會附上收件人名單。<br>已離線的 Codex、OpenCode 收信會被喚醒，各耗用一輪額度。</span>
+<button type="submit">寄出 ↗</button></div>
+</div>
+<p class="tally">寄出後會有 <b></b> 個工作階段收到信</p>
+</section>
 </form>`
 }
 
 function mailSenderHtml(mail: HumanMail): string {
   const sender = mail.sender_alias === null ? '<span class="gone">名字已釋放</span>' : escapeHtml(mail.sender_alias)
-  const kind = mail.sender_kind === null ? '' : ` <span class="kind">${escapeHtml(mail.sender_kind)}</span>`
-  const origin = mail.via_peer ? ' <span class="kind">跨機</span>' : mail.via_external_send ? ' <span class="kind">經 /external/send</span>' : ''
+  const kind = mail.sender_kind === null ? '' : ` ${kindHtml(mail.sender_kind)}`
+  const origin = mail.via_peer ? ` ${tagHtml('跨機')}` : mail.via_external_send ? ` ${tagHtml('經 /external/send', 'warn')}` : ''
   return `${sender}${kind}${origin}`
 }
 
@@ -301,75 +271,67 @@ export function renderInboxPage(inbox: HumanMail[], notice?: ConsoleView['notice
 </button>
 </form>`).join('\n')
   const markAll = unread === 0 ? '' : `<form method="post" action="/ui/inbox/read"><p><button type="submit">${unread} 封未讀，全部標成已讀</button></p></form>`
-  return page('Switchboard 收件匣', `<h1>收件匣</h1>
-<nav><a href="/ui">回操作台</a></nav>
+  return page('Switchboard 收件匣', `<div class="heading"><h1>收件匣</h1>${markAll}</div>
 ${notice ? `<p class="notice ${notice.ok ? 'ok' : 'bad'}">${escapeHtml(notice.text)}</p>` : ''}
-<p class="hint">session 用 send 回給你的信，新的在上面，最多列 ${HUMAN_INBOX_LIMIT} 封。點一封會打開它並標成已讀；已讀的 7 天後清掉。標「經 /external/send」的信是程式用 HTTP 送進來的，名字沒有驗證過。</p>
-${markAll}
-${inbox.length === 0 ? '<p>目前沒有信。</p>' : rows}`)
+<p class="hint">最近 ${HUMAN_INBOX_LIMIT} 封來信 · 開啟即標為已讀，7 天後清除。<br>經 /external/send 寄來的信，寄件人名稱未經驗證。</p>
+<div class="sheet letters">${inbox.length === 0 ? '<p>目前沒有信。</p>' : rows}</div>`, 'inbox', unread)
 }
 
-/** One opened mail. `canReply` is false when the sender no longer holds a place on the roster. */
 export function renderMailPage(mail: HumanMail, canReply: boolean): string {
   const reply = canReply
     ? `<p><a href="/ui?to=${encodeURIComponent(mail.sender_id)}">回信給 ${mail.sender_alias === null ? '它' : escapeHtml(mail.sender_alias)}</a></p>`
     : '<p class="hint">寄件人已經不在名冊上，沒辦法從操作台回信。</p>'
   return page('Switchboard 收件匣', `<h1>收件匣</h1>
-<nav><a href="/ui/inbox">回收件匣</a>　<a href="/ui">回操作台</a></nav>
 <article>
 <header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${mailSenderHtml(mail)}</header>
 <div class="md">${renderMailMarkdown(mail.content)}</div>
 </article>
-${reply}`)
+${reply}`, 'inbox')
 }
 
 function offlineSectionHtml(statuses: OfflineStatus[]): string {
   if (statuses.length === 0) return ''
-  const rows = statuses.map((status) => `<tr>
-<td>${escapeHtml(status.alias)}</td>
-<td class="status">${escapeHtml(status.status)}<br><span class="offline">寫於 ${escapeHtml(shortTaipeiTime(status.updated_at))}</span></td>
-<td class="act"><form class="inline" method="post" action="/ui/clear-status"><button type="submit" name="alias" value="${escapeHtml(status.alias)}">清掉</button></form></td>
-</tr>`).join('\n')
-  return `<h2>離線但留著狀態的名字</h2>
-<p class="hint">session 已經不在，只剩它最後寫的那句狀態。不清的話，名字沒人用滿 7 天後自己消失。</p>
-<table>
-<thead><tr><th>名字</th><th>最後的狀態</th><th></th></tr></thead>
-<tbody>
+  const rows = statuses.map((status) => `<div class="person note off">
+<span><strong>${escapeHtml(status.alias)}</strong>
+<span class="meta"><span class="when">寫於 ${escapeHtml(shortTaipeiTime(status.updated_at))}</span></span>
+<span class="status">${escapeHtml(status.status)}</span></span>
+<form method="post" action="/ui/clear-status"><button type="submit" name="alias" value="${escapeHtml(status.alias)}">清掉</button></form>
+</div>`).join('\n')
+  return `<h2 class="history">離線但留著狀態的名字</h2>
+<p class="hint">工作階段已下線，僅保留最後狀態；滿 7 天無人使用會自動清除。</p>
+<div class="sheet">
 ${rows}
-</tbody>
-</table>`
+</div>`
 }
 
 export function renderConsolePage(view: ConsoleView): string {
   const notice = view.notice
     ? `<p class="notice ${view.notice.ok ? 'ok' : 'bad'}">${escapeHtml(view.notice.text)}</p>`
     : ''
-  return page('Switchboard 操作台', `<h1>Switchboard 操作台</h1>
-<nav><a href="/ui/inbox">收件匣${view.unread_count > 0 ? `（${view.unread_count} 封未讀）` : ''}</a>　<a href="/ui/messages">最新 30 筆信</a></nav>
+  return page('Switchboard 操作台', `<h1 class="sr">Switchboard 操作台</h1>
 ${notice}
 ${sendSectionHtml(view)}
-${offlineSectionHtml(view.offline_statuses)}`)
+${offlineSectionHtml(view.offline_statuses)}`, 'console', view.unread_count)
 }
 
 /** The page between clicking 註銷 and the name being released: what will happen, and one button to do it. */
 export function renderUnregisterPage(session: ConsoleSession): string {
-  const state = session.online_reason === null ? '離線，名字還掛著' : ONLINE_REASON_TEXT[session.online_reason]
   const consequence = session.kind === 'claude_code'
     ? '這個 session 如果其實還開著，下一次有人用 Switchboard 時會自動用原本的名字接回來。'
     : '這個 session 如果其實還開著，要它自己重新註冊才會回到名冊。'
   return page(`註銷 ${session.alias}`, `<h1>註銷 ${escapeHtml(session.alias)}</h1>
-<nav><a href="/ui">回操作台</a></nav>
+
 <dl>
-<dt>種類</dt><dd>${escapeHtml(session.kind)}</dd>
-<dt>狀態</dt><dd>${escapeHtml(state)}</dd>
+<dt>種類</dt><dd>${kindHtml(session.kind)}</dd>
+<dt>狀態</dt><dd>${stateHtml(session.online_reason)}</dd>
 <dt>最近動作</dt><dd>${escapeHtml(shortTaipeiTime(session.last_activity))}</dd>
 <dt>它說自己在做什麼</dt><dd>${session.status === null ? '（沒寫）' : escapeHtml(session.status)}</dd>
 </dl>
-<p>註銷會放掉這個名字，名冊不再列它，寄給這個名字的信也送不到。還沒讀的信留在資料庫裡。</p>
+<p>註銷會放掉這個名字，名冊不再列它，寄給這個名字的信也送不到。<br>還沒讀的信留在資料庫裡。</p>
 <p>${consequence}</p>
 <form method="post" action="/ui/unregister">
 <p><button class="danger" type="submit" name="id" value="${escapeHtml(session.id)}">確定註銷</button></p>
-</form>`)
+</form>`, 'console')
 }
 
 export function uiPageResponse(html: string, status = 200): Response {
