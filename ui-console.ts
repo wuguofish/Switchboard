@@ -19,6 +19,7 @@ import { hasLoopbackHost } from './ui-messages'
 
 export const HUMAN_INBOX_LIMIT = 30
 export const MESSAGE_MAX_LENGTH = 20_000
+const PREVIEW_LENGTH = 80
 
 export interface ConsoleSession {
   id: string
@@ -37,6 +38,9 @@ export interface OfflineStatus {
 }
 
 export interface HumanMail {
+  id: string
+  /** The sender's row id, for addressing a reply. */
+  sender_id: string
   sender_alias: string | null
   sender_kind: string | null
   content: string
@@ -58,27 +62,48 @@ export interface ConsoleView {
   human_name: string
   sessions: ConsoleSession[]
   offline_statuses: OfflineStatus[]
-  inbox: HumanMail[]
+  /** Mail in the inbox not opened yet. */
+  unread_count: number
   /** What the last action did, or why it was refused. */
   notice?: { ok: boolean; text: string }
   /** What the person had filled in when a send was refused, so nothing is retyped. */
   draft?: SendDraft
 }
 
-/** Mail addressed to the human sender, newest first. Reading here marks nothing. */
-export function listHumanInbox(db: Database, limit = HUMAN_INBOX_LIMIT): HumanMail[] {
-  return db.query<HumanMail, [number]>(`
-    SELECT sender.alias AS sender_alias,
+const HUMAN_MAIL_SELECT = `
+    SELECT m.id, m.sender_id, sender.alias AS sender_alias,
            CASE WHEN m.from_kind IS NOT NULL AND sender.client_kind = 'external' THEN m.from_kind ELSE sender.client_kind END AS sender_kind,
            m.content, m.created_at, m.read_at, m.via_external_send,
            (m.from_kind IS NOT NULL AND sender.client_kind = 'external') AS via_peer
     FROM messages m
     JOIN sessions recipient ON recipient.id = m.recipient_id
     LEFT JOIN sessions sender ON sender.id = m.sender_id
-    WHERE recipient.client_kind = 'human'
-    ORDER BY m.created_at DESC, m.id DESC
-    LIMIT ?
-  `).all(limit)
+    WHERE recipient.client_kind = 'human'`
+
+/** Mail addressed to the human sender, newest first. Listing marks nothing. */
+export function listHumanInbox(db: Database, limit = HUMAN_INBOX_LIMIT): HumanMail[] {
+  return db.query<HumanMail, [number]>(`${HUMAN_MAIL_SELECT} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`).all(limit)
+}
+
+/** One mail addressed to the human sender; null for any other mail. */
+export function findHumanMail(db: Database, id: string): HumanMail | null {
+  return db.query<HumanMail, [string]>(`${HUMAN_MAIL_SELECT} AND m.id = ?`).get(id) ?? null
+}
+
+export function countUnreadHumanMail(db: Database): number {
+  return db.query<{ unread: number }, []>(`
+    SELECT COUNT(*) AS unread FROM messages
+    WHERE read_at IS NULL AND recipient_id IN (SELECT id FROM sessions WHERE client_kind = 'human')
+  `).get()!.unread
+}
+
+/** Marks one mail addressed to the human as read, the moment the person opens it. */
+export function markHumanMailRead(db: Database, id: string): void {
+  db.query(`
+    UPDATE messages SET read_at = ?
+    WHERE id = ? AND read_at IS NULL
+      AND recipient_id IN (SELECT id FROM sessions WHERE client_kind = 'human')
+  `).run(nowUtc(), id)
 }
 
 /** Marks every unread mail addressed to the human as read; returns how many. */
@@ -174,6 +199,11 @@ button.danger { color: #b91c1c; }
 label { cursor: pointer; }
 article { border: 1px solid var(--line); border-radius: .5rem; padding: .625rem .875rem; margin-bottom: .625rem; }
 article header { font-weight: 600; }
+form .mail-row { display: block; width: 100%; text-align: left; white-space: normal; background: none; color: inherit; border: 1px solid var(--line); border-radius: .5rem; padding: .5rem .875rem; margin-bottom: .5rem; }
+.mail-row.unread-row .mail-head { font-weight: 600; }
+.mail-head, .mail-preview { display: block; }
+.mail-head time { font-weight: 400; font-variant-numeric: tabular-nums; margin-right: .5rem; }
+.mail-preview { color: GrayText; font-size: .875rem; overflow-wrap: anywhere; }
 article time { font-weight: 400; font-variant-numeric: tabular-nums; margin-right: .5rem; }
 .unread { color: #b45309; font-weight: 400; font-size: .875rem; }
 form.inline { display: inline; }
@@ -247,24 +277,50 @@ ${kinds}
 </form>`
 }
 
-function inboxSectionHtml(inbox: HumanMail[]): string {
-  if (inbox.length === 0) return '<h2>寄給你的信</h2>\n<p>目前沒有。</p>'
+function mailSenderHtml(mail: HumanMail): string {
+  const sender = mail.sender_alias === null ? '<span class="gone">名字已釋放</span>' : escapeHtml(mail.sender_alias)
+  const kind = mail.sender_kind === null ? '' : ` <span class="kind">${escapeHtml(mail.sender_kind)}</span>`
+  const origin = mail.via_peer ? ' <span class="kind">跨機</span>' : mail.via_external_send ? ' <span class="kind">經 /external/send</span>' : ''
+  return `${sender}${kind}${origin}`
+}
+
+/** The first line of a mail, cut to fit one row of the inbox. */
+function previewLine(content: string): string {
+  const line = content.split('\n').find((candidate) => candidate.trim() !== '')?.trim() ?? ''
+  const characters = [...line]
+  return characters.length > PREVIEW_LENGTH ? `${characters.slice(0, PREVIEW_LENGTH).join('')}…` : line
+}
+
+/** The inbox: one row per mail, each a button that opens it and marks it read. */
+export function renderInboxPage(inbox: HumanMail[], notice?: ConsoleView['notice']): string {
   const unread = inbox.filter((mail) => mail.read_at === null).length
-  const mails = inbox.map((mail) => {
-    const sender = mail.sender_alias === null ? '<span class="gone">名字已釋放</span>' : escapeHtml(mail.sender_alias)
-    const kind = mail.sender_kind === null ? '' : ` <span class="kind">${escapeHtml(mail.sender_kind)}</span>`
-    const state = mail.read_at === null ? ' <span class="unread">未讀</span>' : ''
-    const origin = mail.via_peer ? ' <span class="kind">跨機</span>' : mail.via_external_send ? ' <span class="kind">經 /external/send</span>' : ''
-    return `<article>
-<header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${sender}${kind}${origin}${state}</header>
+  const rows = inbox.map((mail) => `<form method="post" action="/ui/inbox/open">
+<button class="mail-row${mail.read_at === null ? ' unread-row' : ''}" type="submit" name="id" value="${escapeHtml(mail.id)}">
+<span class="mail-head"><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${mailSenderHtml(mail)}${mail.read_at === null ? ' <span class="unread">未讀</span>' : ''}</span>
+<span class="mail-preview">${escapeHtml(previewLine(mail.content))}</span>
+</button>
+</form>`).join('\n')
+  const markAll = unread === 0 ? '' : `<form method="post" action="/ui/inbox/read"><p><button type="submit">${unread} 封未讀，全部標成已讀</button></p></form>`
+  return page('Switchboard 收件匣', `<h1>收件匣</h1>
+<nav><a href="/ui">回操作台</a></nav>
+${notice ? `<p class="notice ${notice.ok ? 'ok' : 'bad'}">${escapeHtml(notice.text)}</p>` : ''}
+<p class="hint">session 用 send 回給你的信，新的在上面，最多列 ${HUMAN_INBOX_LIMIT} 封。點一封會打開它並標成已讀；已讀的 7 天後清掉。標「經 /external/send」的信是程式用 HTTP 送進來的，名字沒有驗證過。</p>
+${markAll}
+${inbox.length === 0 ? '<p>目前沒有信。</p>' : rows}`)
+}
+
+/** One opened mail. `canReply` is false when the sender no longer holds a place on the roster. */
+export function renderMailPage(mail: HumanMail, canReply: boolean): string {
+  const reply = canReply
+    ? `<p><a href="/ui?to=${encodeURIComponent(mail.sender_id)}">回信給 ${mail.sender_alias === null ? '它' : escapeHtml(mail.sender_alias)}</a></p>`
+    : '<p class="hint">寄件人已經不在名冊上，沒辦法從操作台回信。</p>'
+  return page('Switchboard 收件匣', `<h1>收件匣</h1>
+<nav><a href="/ui/inbox">回收件匣</a>　<a href="/ui">回操作台</a></nav>
+<article>
+<header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${mailSenderHtml(mail)}</header>
 <div class="md">${renderMailMarkdown(mail.content)}</div>
-</article>`
-  }).join('\n')
-  const markRead = unread === 0 ? '' : `<form method="post" action="/ui/inbox/read"><p><button type="submit">${unread} 封未讀，全部標成已讀</button></p></form>`
-  return `<h2>寄給你的信</h2>
-<p class="hint">session 用 send 回給你的信會出現在這裡，最多列 ${HUMAN_INBOX_LIMIT} 封。已讀的 7 天後清掉。標「經 /external/send」的信是程式用 HTTP 送進來的，名字沒有驗證過。</p>
-${markRead}
-${mails}`
+</article>
+${reply}`)
 }
 
 function offlineSectionHtml(statuses: OfflineStatus[]): string {
@@ -289,10 +345,9 @@ export function renderConsolePage(view: ConsoleView): string {
     ? `<p class="notice ${view.notice.ok ? 'ok' : 'bad'}">${escapeHtml(view.notice.text)}</p>`
     : ''
   return page('Switchboard 操作台', `<h1>Switchboard 操作台</h1>
-<nav><a href="/ui/messages">最新 30 筆信</a></nav>
+<nav><a href="/ui/inbox">收件匣${view.unread_count > 0 ? `（${view.unread_count} 封未讀）` : ''}</a>　<a href="/ui/messages">最新 30 筆信</a></nav>
 ${notice}
 ${sendSectionHtml(view)}
-${inboxSectionHtml(view.inbox)}
 ${offlineSectionHtml(view.offline_statuses)}`)
 }
 
@@ -331,11 +386,16 @@ export function uiPageResponse(html: string, status = 200): Response {
   })
 }
 
+/** After a form did its work: on to `location`, fetched with GET. */
+export function seeOther(location: string): Response {
+  return new Response(null, { status: 303, headers: { location, 'cache-control': 'no-store' } })
+}
+
 /** After a form did its work: back to the console, which shows `note`. */
 export function consoleRedirect(note: string, count?: number): Response {
   const query = new URLSearchParams({ note })
   if (count !== undefined) query.set('n', String(count))
-  return new Response(null, { status: 303, headers: { location: `/ui?${query}`, 'cache-control': 'no-store' } })
+  return seeOther(`/ui?${query}`)
 }
 
 /** The sentence for a `note` the console redirected with; undefined for anything else in the query. */

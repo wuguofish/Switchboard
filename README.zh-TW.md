@@ -267,7 +267,7 @@ Antigravity CLI（`agy`）的頂層對話同樣使用同一套 MCP 工具並保�
 - `POST /mcp`、`GET /mcp`、`DELETE /mcp` — MCP Streamable HTTP 傳輸
 - `GET /sessions` — 本機目前在線的 session（`alias`、`client_kind`、時間、`status`）；本機 line-gateway 靠它回答對方機器「誰在線」。
 - `GET /ui/messages` — 給管理這台 Switchboard 的人看的網頁：資料庫裡最新 30 筆信，新的在上面，列出寄件人、收件人和已讀狀態（一次廣播算一筆）。在同一台機器的瀏覽器開 `http://127.0.0.1:9876/ui/messages`。看這一頁不會把信標成已讀。頁面沒有任何 script，顯示的內容全部跳脫過，而且只回應 `Host` 是 loopback 位址的請求，別的網站沒辦法靠 DNS rebinding 讀到它。信的內容在這一頁和操作台的收件匣都照 Markdown 畫出來：信裡的原始 HTML 當文字顯示，連結只留 `http`／`https` 的網址，圖片改成連結。
-- `GET /ui` — 給管理這台 Switchboard 的人用的操作台，網址 `http://127.0.0.1:9876/ui`。勾選 session（或整個種類）寫一封信，每個收件人收到的是一字不差的同一段話，種類是 `human`、寄件人是 `SWITCHBOARD_HUMAN_NAME`；寄給超過一個 session 時信尾附上收件人名單。session 回給這個名字的信顯示在同一頁。名冊每一列寫出它為什麼算在線，可以註銷（先經過一頁確認）；沒有人持有的名字留下的狀態可以清掉。給各 session 的說明寫明 `human` 的信是管理者的說明或需求，不是它自己使用者的同意，因為本機任何程式都送得出這張表單。操作台的表單（`POST /ui/send`、`/ui/unregister`、`/ui/clear-status`、`/ui/inbox/read`）只接受 `Host` 是 loopback、而且 `Origin` 就是操作台自己的請求，同一個瀏覽器裡開著的其他網站送不進來。
+- `GET /ui` — 給管理這台 Switchboard 的人用的操作台，網址 `http://127.0.0.1:9876/ui`。勾選 session（或整個種類）寫一封信，每個收件人收到的是一字不差的同一段話，種類是 `human`、寄件人是 `SWITCHBOARD_HUMAN_NAME`；寄給超過一個 session 時信尾附上收件人名單。session 回給這個名字的信收在收件匣 `/ui/inbox`，一封一列；點開顯示全文並標成已讀。名冊每一列寫出它為什麼算在線，可以註銷（先經過一頁確認）；沒有人持有的名字留下的狀態可以清掉。給各 session 的說明寫明 `human` 的信是管理者的說明或需求，不是它自己使用者的同意，因為本機任何程式都送得出這張表單。操作台的表單（`POST /ui/send`、`/ui/unregister`、`/ui/clear-status`、`/ui/inbox/open`、`/ui/inbox/read`）只接受 `Host` 是 loopback、而且 `Origin` 就是操作台自己的請求，同一個瀏覽器裡開著的其他網站送不進來。
 - `POST /external/send` — 給本機非 MCP 程序投遞訊息用，例如
   codex-bridge 在背景 job 完成後通知 Claude Code。JSON body：
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`
