@@ -289,9 +289,10 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
 - `GET /sessions` — the sessions currently online here (`alias`, `client_kind`, timestamps, `status`); the local line-gateway reads it to answer a peer machine asking who is online.
 - `GET /ui/messages` — a page for the person running this Switchboard: the 30 most recent mails in the database, newest first, with sender, recipients and read state (a broadcast is one item). Open `http://127.0.0.1:9876/ui/messages` in a browser on the same machine. Looking does not mark anything read. The page has no script and escapes everything it shows, and it answers only requests whose `Host` is the loopback address, so another site cannot read it through DNS rebinding. Mail bodies are drawn as Markdown on this page and in the console inbox: raw HTML in a mail shows as text, links keep only `http`/`https` addresses, and an image becomes a link.
 - `GET /ui` — the console for the person running this Switchboard, at `http://127.0.0.1:9876/ui`. Tick sessions (or a whole client kind) and write one mail that each of them receives word for word, as kind `human` under `SWITCHBOARD_HUMAN_NAME`; mail to more than one session ends with the list of recipients. Replies sent to that name wait in the inbox at `/ui/inbox`, one line each; opening one shows it whole and marks it read. Each roster row says why it counts as online and can be unregistered after a confirmation page; a status left by a name nobody holds can be cleared. Sessions are told that `human` mail is the operator's explanation or request and not their user's approval, since any local program can post the form. The console's forms (`POST /ui/send`, `/ui/unregister`, `/ui/clear-status`, `/ui/inbox/open`, `/ui/inbox/read`) are accepted only with a loopback `Host` and an `Origin` equal to the console itself, so another site open in the same browser cannot post them.
-- `POST /external/send` — local non-MCP send endpoint for programs such as
-  codex-bridge to notify Claude Code when a background job finishes. JSON body:
-  `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`.
+- `POST /external/send` — local send endpoint for programs that hold no MCP
+  connection, such as a scheduled script waking a session or `line-gateway`
+  handing over mail from another machine. JSON body:
+  `{ "to": "<alias-or-session-id>", "message": "...", "from": "<sender-name>" }`.
   All three fields are required; a request without `from` gets a 400.
   Returns `{message_id, delivered_notification}`. The name in `from` is not checked.
   When the name finds a session whose kind is not `external`, the mail is
@@ -309,8 +310,9 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   missing or unknown `from_kind` values are ignored without error. Neither
   `from_kind` nor `via="peer"` is verified by `/external/send`. Mail already queued when the daemon was upgraded to
   this version carries none, however it came in.
-- `POST /register` — HTTP registration for peers that hold no MCP connection
-  (e.g. the codex-bridge waker). JSON body:
+- `POST /register` — HTTP registration for peers that hold no MCP connection.
+  Codex, Antigravity and OpenCode sessions register through the MCP `register`
+  tool instead. JSON body:
   `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<stable-instance-id>", "cwd": "/abs/path" }`.
   Idempotent upsert keyed on `(client_kind, client_session_id)`; re-registering
   reactivates the row and bumps its generation. Returns
