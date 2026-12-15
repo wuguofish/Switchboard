@@ -696,12 +696,13 @@ export function deleteExpiredStatuses(db: Database): number {
  * within staleThresholdMs. The later of lease renewal and general activity is
  * used, so a fresh re-register is not discarded because of an older lease.
  *
- * @param connectedIds session IDs currently present in ConnectionRegistry
+ * @param heldIds session IDs that are not released whatever their age: those with
+ *   an MCP connection, and those something else vouches for (see retention.ts)
  * @returns IDs of sessions that were released by this call
  */
 export function releaseStaleActiveSessions(
   db: Database,
-  connectedIds: string[],
+  heldIds: string[],
   staleThresholdMs: number,
 ): string[] {
   const cutoff = new Date(Date.now() - staleThresholdMs).toISOString()
@@ -717,8 +718,8 @@ export function releaseStaleActiveSessions(
          END < ?`,
     )
     .all(cutoff)
-  const connected = new Set(connectedIds)
-  const staleIds = candidates.map((r) => r.id).filter((id) => !connected.has(id))
+  const held = new Set(heldIds)
+  const staleIds = candidates.map((r) => r.id).filter((id) => !held.has(id))
   if (staleIds.length === 0) return []
 
   const now = nowUtc()

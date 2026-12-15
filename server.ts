@@ -23,7 +23,7 @@ import { ConnectionRegistry, type PushCallback } from './connections'
 import { setAliasWithCollisionCheck, resolveTarget, UnknownTargetError } from './aliases'
 import { parsePeerTarget, relayToPeer, listPeerSessions, DEFAULT_PEER_RELAY_URL } from './peer-relay'
 import { toTaipeiISOString, toTaipeiHeartbeatString } from './time'
-import { startRetentionLoop } from './retention'
+import { codexRowsHeldOpen, startRetentionLoop } from './retention'
 import { UnreadWaiterRegistry } from './waiters'
 import { crossSessionInboundSetting, inboxWakeText, wakeInboxSocket } from './inbox-socket'
 import { inboxDeliveryLine, inboxDeliveryText, inboxDeliveryTextWithPreamble, UNVERIFIED_SENDER_NOTICE, type InboxDelivery } from './inbox-delivery'
@@ -488,7 +488,14 @@ export async function startServer(opts: {
   }
 
   const registry = new ConnectionRegistry()
-  const retention = startRetentionLoop(db, registry)
+  const retention = startRetentionLoop(db, registry, codex
+    ? {
+        heldOpenElsewhere: async () => {
+          const rows = listAllSessions(db).filter((row) => row.released_at === null && row.client_kind === 'codex')
+          return rows.length === 0 ? [] : codexRowsHeldOpen(rows, await codex.loadedThreadIds())
+        },
+      }
+    : {})
   const waiters = new UnreadWaiterRegistry()
 
   const getOrCreateExternalSender = (alias: string): string => {
