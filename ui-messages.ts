@@ -128,7 +128,7 @@ function recipientHtml(recipient: MailRecipient): string {
 function mailHtml(mail: RecentMail): string {
   const tags = [
     mail.is_broadcast ? tagHtml('廣播') : '',
-    mail.via_peer ? tagHtml('跨機', 'peer') : '',
+    mail.via_peer ? tagHtml('跨機') : '',
     mail.via_external_send ? tagHtml('經 /external/send', 'warn') : '',
   ].filter(Boolean).join(' ')
   return `<article>

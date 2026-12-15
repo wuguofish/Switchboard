@@ -234,7 +234,7 @@ ${view.sessions.map(session => sessionRowHtml(session, tickedIds.has(session.id)
 function mailSenderHtml(mail: HumanMail): string {
   const sender = mail.sender_alias === null ? '<span class="gone">名字已釋放</span>' : escapeHtml(mail.sender_alias)
   const kind = mail.sender_kind === null ? '' : ` ${kindHtml(mail.sender_kind)}`
-  const origin = mail.via_peer ? ` ${tagHtml('跨機', 'peer')}` : mail.via_external_send ? ` ${tagHtml('經 /external/send', 'warn')}` : ''
+  const origin = mail.via_peer ? ` ${tagHtml('跨機')}` : mail.via_external_send ? ` ${tagHtml('經 /external/send', 'warn')}` : ''
   return `${sender}${kind}${origin}`
 }
 
