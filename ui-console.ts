@@ -13,6 +13,7 @@
 import type { Database } from 'bun:sqlite'
 import type { OnlineReason } from './online'
 import { nowUtc, toTaipeiISOString } from './time'
+import { MAIL_MARKDOWN_STYLE, renderMailMarkdown } from './mail-markdown'
 import { escapeHtml, hasLoopbackHost } from './ui-messages'
 
 export const HUMAN_INBOX_LIMIT = 30
@@ -174,7 +175,6 @@ article { border: 1px solid var(--line); border-radius: .5rem; padding: .625rem 
 article header { font-weight: 600; }
 article time { font-weight: 400; font-variant-numeric: tabular-nums; margin-right: .5rem; }
 .unread { color: #b45309; font-weight: 400; font-size: .875rem; }
-pre { margin: .25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: .9375rem; }
 form.inline { display: inline; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
 dt { color: GrayText; }
@@ -194,7 +194,7 @@ function page(title: string, body: string): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
-<style>${PAGE_STYLE}</style>
+<style>${PAGE_STYLE}${MAIL_MARKDOWN_STYLE}</style>
 </head>
 <body>
 ${body}
@@ -256,7 +256,7 @@ function inboxSectionHtml(inbox: HumanMail[]): string {
     const origin = mail.via_peer ? ' <span class="kind">跨機</span>' : mail.via_external_send ? ' <span class="kind">經 /external/send</span>' : ''
     return `<article>
 <header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${sender}${kind}${origin}${state}</header>
-<pre>${escapeHtml(mail.content)}</pre>
+<div class="md">${renderMailMarkdown(mail.content)}</div>
 </article>`
   }).join('\n')
   const markRead = unread === 0 ? '' : `<form method="post" action="/ui/inbox/read"><p><button type="submit">${unread} 封未讀，全部標成已讀</button></p></form>`
