@@ -40,6 +40,10 @@ export interface HumanMail {
   content: string
   created_at: string
   read_at: string | null
+  /** 1 when the mail came in over /external/send, which takes the sender's name unchecked. */
+  via_external_send: number
+  /** 1 when another machine relayed it and reported the sender's kind. */
+  via_peer: number
 }
 
 export interface SendDraft {
@@ -64,7 +68,8 @@ export function listHumanInbox(db: Database, limit = HUMAN_INBOX_LIMIT): HumanMa
   return db.query<HumanMail, [number]>(`
     SELECT sender.alias AS sender_alias,
            CASE WHEN m.from_kind IS NOT NULL AND sender.client_kind = 'external' THEN m.from_kind ELSE sender.client_kind END AS sender_kind,
-           m.content, m.created_at, m.read_at
+           m.content, m.created_at, m.read_at, m.via_external_send,
+           (m.from_kind IS NOT NULL AND sender.client_kind = 'external') AS via_peer
     FROM messages m
     JOIN sessions recipient ON recipient.id = m.recipient_id
     LEFT JOIN sessions sender ON sender.id = m.sender_id
@@ -248,14 +253,15 @@ function inboxSectionHtml(inbox: HumanMail[]): string {
     const sender = mail.sender_alias === null ? '<span class="gone">名字已釋放</span>' : escapeHtml(mail.sender_alias)
     const kind = mail.sender_kind === null ? '' : ` <span class="kind">${escapeHtml(mail.sender_kind)}</span>`
     const state = mail.read_at === null ? ' <span class="unread">未讀</span>' : ''
+    const origin = mail.via_peer ? ' <span class="kind">跨機</span>' : mail.via_external_send ? ' <span class="kind">經 /external/send</span>' : ''
     return `<article>
-<header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${sender}${kind}${state}</header>
+<header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${sender}${kind}${origin}${state}</header>
 <pre>${escapeHtml(mail.content)}</pre>
 </article>`
   }).join('\n')
   const markRead = unread === 0 ? '' : `<form method="post" action="/ui/inbox/read"><p><button type="submit">${unread} 封未讀，全部標成已讀</button></p></form>`
   return `<h2>寄給你的信</h2>
-<p class="hint">session 用 send 回給你的信會出現在這裡，最多列 ${HUMAN_INBOX_LIMIT} 封。已讀的 7 天後清掉。</p>
+<p class="hint">session 用 send 回給你的信會出現在這裡，最多列 ${HUMAN_INBOX_LIMIT} 封。已讀的 7 天後清掉。標「經 /external/send」的信是程式用 HTTP 送進來的，名字沒有驗證過。</p>
 ${markRead}
 ${mails}`
 }
@@ -336,7 +342,7 @@ export function noticeFor(url: URL): ConsoleView['notice'] {
   const count = Number.parseInt(url.searchParams.get('n') ?? '', 10)
   const n = Number.isFinite(count) && count >= 0 ? count : 0
   switch (url.searchParams.get('note')) {
-    case 'sent': return { ok: true, text: `寄出了，${n} 個 session 收到。` }
+    case 'sent': return { ok: true, text: `寄出了，寄給 ${n} 個 session。` }
     case 'unregistered': return { ok: true, text: '已註銷。' }
     case 'already-gone': return { ok: true, text: '那個 session 已經不在名冊上。' }
     case 'status-cleared': return { ok: true, text: '已清掉那句狀態。' }

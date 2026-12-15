@@ -1073,6 +1073,8 @@ export async function startServer(opts: {
     if (!session) return consoleRedirect('already-gone')
     registry.unregister(session.id)
     releaseSession(db, session.id)
+    // Lets a /poll held open for this row answer now instead of at its timeout.
+    waiters.notify(session.id)
     process.stderr.write(`switchboard: ${session.alias} (${session.kind}) unregistered from the console\n`)
     return consoleRedirect('unregistered')
   }

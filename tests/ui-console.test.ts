@@ -54,7 +54,7 @@ describe('console form and page', () => {
       human_name: hostile,
       sessions: [session({ id: hostile, alias: hostile, kind: hostile, status: hostile })],
       offline_statuses: [{ alias: hostile, status: hostile, updated_at: '2026-12-15T09:00:00.000Z' }],
-      inbox: [{ sender_alias: hostile, sender_kind: hostile, content: hostile, created_at: '2026-12-15T09:00:00.000Z', read_at: null }],
+      inbox: [{ sender_alias: hostile, sender_kind: hostile, content: hostile, created_at: '2026-12-15T09:00:00.000Z', read_at: null, via_external_send: 0, via_peer: 0 }],
       draft: { message: `</textarea>${hostile}`, session_ids: [], kinds: [] },
     }) + renderUnregisterPage(session({ id: hostile, alias: hostile, kind: hostile, status: hostile }))
     expect(html).not.toContain('<img')
@@ -152,8 +152,13 @@ describe('console routes', () => {
     expect(page).toContain('done &lt;b&gt;')
     expect(page).toContain('1 封未讀')
 
+    expect(page).not.toContain('<span class="kind">經 /external/send</span>')
+
+    await fetch(`${BASE}/external/send`, { method: 'POST', body: JSON.stringify({ from: 'alpha', to: 'operator', message: 'forged reply' }) })
+    expect(await (await fetch(`${BASE}/ui`)).text()).toContain('<span class="kind">經 /external/send</span>')
+
     const marked = await post('/ui/inbox/read', [])
-    expect(marked.headers.get('location')).toBe('/ui?note=inbox-read&n=1')
+    expect(marked.headers.get('location')).toBe('/ui?note=inbox-read&n=2')
     expect(await (await fetch(`${BASE}/ui`)).text()).not.toContain('封未讀')
   })
 
