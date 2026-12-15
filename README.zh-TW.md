@@ -268,16 +268,16 @@ Antigravity CLI（`agy`）的頂層對話同樣使用同一套 MCP 工具並保�
 - `GET /sessions` — 本機目前在線的 session（`alias`、`client_kind`、時間、`status`）；本機 line-gateway 靠它回答對方機器「誰在線」。
 - `GET /ui/messages` — 給管理這台 Switchboard 的人看的網頁：資料庫裡最新 30 筆信，新的在上面，列出寄件人、收件人和已讀狀態（一次廣播算一筆）。在同一台機器的瀏覽器開 `http://127.0.0.1:9876/ui/messages`。看這一頁不會把信標成已讀。頁面沒有任何 script，顯示的內容全部跳脫過，而且只回應 `Host` 是 loopback 位址的請求，別的網站沒辦法靠 DNS rebinding 讀到它。信的內容在這一頁和操作台的收件匣都照 Markdown 畫出來：信裡的原始 HTML 當文字顯示，連結只留 `http`／`https` 的網址，圖片改成連結。
 - `GET /ui` — 給管理這台 Switchboard 的人用的操作台，網址 `http://127.0.0.1:9876/ui`。勾選 session（或整個種類）寫一封信，每個收件人收到的是一字不差的同一段話，種類是 `human`、寄件人是 `SWITCHBOARD_HUMAN_NAME`；寄給超過一個 session 時信尾附上收件人名單。session 回給這個名字的信收在收件匣 `/ui/inbox`，一封一列；點開顯示全文並標成已讀。名冊每一列寫出它為什麼算在線，可以註銷（先經過一頁確認）；沒有人持有的名字留下的狀態可以清掉。給各 session 的說明寫明 `human` 的信是管理者的說明或需求，不是它自己使用者的同意，因為本機任何程式都送得出這張表單。操作台的表單（`POST /ui/send`、`/ui/unregister`、`/ui/clear-status`、`/ui/inbox/open`、`/ui/inbox/read`）只接受 `Host` 是 loopback、而且 `Origin` 就是操作台自己的請求，同一個瀏覽器裡開著的其他網站送不進來。
-- `POST /external/send` — 給本機非 MCP 程序投遞訊息用，例如
-  codex-bridge 在背景 job 完成後通知 Claude Code。JSON body：
-  `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`
+- `POST /external/send` — 給本機沒有 MCP 連線的程式寄信用，例如
+  排程腳本叫醒某個 session、`line-gateway` 把別台機器的信交進來。JSON body：
+  `{ "to": "<alias-or-session-id>", "message": "...", "from": "<寄件人名字>" }`
   ；三個欄位都必填，沒帶 `from` 回 400。回傳 `{message_id, delivered_notification}`。
   `from` 填的名字不做檢查。名字查到的是一個種類不是 `external` 的 session 時也收，信上顯示的就是那個 session 的名字和種類，
   所以這種信送到收件人手上時會帶一句「不一定是那個 session 寄的」的提醒（JSON 裡是 `sender_notice`，
   `<switchboard>` 標籤上是 `notice="…"`）。其他情況寄件人是一列 `external`（排程的名字、別台機器的 `<peer>:<alias>`、
   當下沒人持有的名字，例如某個不在線上的 session 的名字），種類顯示 `external`，沒有提醒。若寄件列為 `external`、`from` 為 `<peer>:<alias>` 且帶入合法的選填 `from_kind`（跨機轉送時由 `line-gateway` 帶入對面回報的種類），寄件列仍維持 `external`，但該封信會顯示該 `from_kind` 並多帶 `via: "peer"`（標籤上為 `via="peer"`）；未帶或未知的 `from_kind` 一律忽略不報錯。`/external/send` 不驗證 `from_kind`，因此 `via="peer"` 與 `kind` 不能單獨當作身分證明。
   升級前已在信箱裡的信一律沒有提醒；沒有提醒也不能證明寄件人的身分。
-- `POST /register` — 給不持 MCP 連線的 peer（例如 codex-bridge 的 waker）用的 HTTP 註冊。JSON body：
+- `POST /register` — 給不持 MCP 連線的 peer 用的 HTTP 註冊；Codex、Antigravity、OpenCode 的 session 走 MCP 的 `register` 工具。JSON body：
   `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
   以 `(client_kind, client_session_id)` 冪等 upsert；重複註冊會重新啟用該列並遞增 generation。回傳
   `{session_id, alias, generation}`；驗證錯誤回 400、alias 衝突回 409。
