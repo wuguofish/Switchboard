@@ -860,3 +860,47 @@ test('deleteExpiredStatuses clears statuses unseen for over 7 days and keeps new
   expect(deleteExpiredStatuses(db)).toBe(1)
   expect(listSessionStatuses(db).map(row => row.alias)).toEqual(['not-yet'])
 })
+
+test('opening a database from before messages.from_kind migrates the column and preserves queued mail', () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), 'switchboard-from-kind-upgrade-')), 'legacy.db')
+  const legacy = new Database(dbPath)
+  legacy.exec(`
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      alias TEXT,
+      client_kind TEXT NOT NULL DEFAULT 'claude_code',
+      client_session_id TEXT,
+      cwd TEXT,
+      created_at TEXT NOT NULL,
+      last_activity TEXT NOT NULL
+    );
+    CREATE TABLE messages (
+      id TEXT PRIMARY KEY,
+      sender_id TEXT NOT NULL,
+      recipient_id TEXT NOT NULL,
+      broadcast_id TEXT,
+      reply_to TEXT,
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      read_at TEXT,
+      via_external_send INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO sessions (id, alias, client_kind, created_at, last_activity)
+      VALUES ('s1', 'office:old-peer', 'external', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z'),
+             ('s2', 'home-rcp', 'claude_code', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z');
+    INSERT INTO messages (id, sender_id, recipient_id, content, created_at, via_external_send)
+      VALUES ('m1', 's1', 's2', 'queued before upgrade', '2026-12-15T00:01:00Z', 1);
+  `)
+  legacy.close()
+
+  const upgraded = openDatabase(dbPath)
+  const unread = fetchUnreadForRecipient(upgraded, 's2')
+  expect(unread).toHaveLength(1)
+  expect(unread[0]).toMatchObject({
+    id: 'm1',
+    content: 'queued before upgrade',
+    via_external_send: 1,
+    from_kind: null,
+  })
+  upgraded.close()
+})

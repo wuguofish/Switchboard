@@ -532,6 +532,25 @@ export async function startServer(opts: {
       }))
   }
 
+  function parseOptionalFromKind(raw: unknown): ClientKind | null {
+    if (typeof raw !== 'string') return null
+    const trimmed = raw.trim()
+    return CLIENT_KINDS.includes(trimmed as ClientKind) ? (trimmed as ClientKind) : null
+  }
+
+  function effectiveSenderKind(message: MessageRow, sender: SessionRow | null): string {
+    if (message.from_kind && sender?.client_kind === 'external') {
+      return message.from_kind
+    }
+    return sender?.client_kind ?? 'unknown'
+  }
+
+  function messageVia(message: MessageRow, sender: SessionRow | null): { via?: 'peer' } {
+    return message.from_kind && sender?.client_kind === 'external'
+      ? { via: 'peer' }
+      : {}
+  }
+
   function readUnreadMessages(sessionId: string) {
     const unread = fetchUnreadForRecipient(db, sessionId)
     markMessagesRead(db, unread.map(message => message.id))
@@ -541,11 +560,12 @@ export async function startServer(opts: {
         id: message.id,
         sender_id: message.sender_id,
         sender_alias: sender?.alias ?? null,
-        sender_kind: sender?.client_kind ?? 'unknown',
+        sender_kind: effectiveSenderKind(message, sender),
         reply_to: message.reply_to,
         content: message.content,
         created_at: toTaipeiISOString(message.created_at),
         is_broadcast: message.broadcast_id !== null,
+        ...messageVia(message, sender),
         ...senderNotice(message, sender),
       }
     })
@@ -579,10 +599,11 @@ export async function startServer(opts: {
         return {
           id: message.id,
           sender_alias: sender?.alias ?? null,
-          sender_kind: sender?.client_kind ?? 'unknown',
+          sender_kind: effectiveSenderKind(message, sender),
           created_at: toTaipeiHeartbeatString(message.created_at),
           content: message.content,
           is_broadcast: message.broadcast_id !== null,
+          ...messageVia(message, sender),
           ...senderNotice(message, sender),
         }
       }),
@@ -896,6 +917,12 @@ export async function startServer(opts: {
 
     try {
       const senderId = getOrCreateExternalSender(from)
+      const sender = findSessionById(db, senderId)
+      const parsedFromKind = parseOptionalFromKind(body.from_kind)
+      const from_kind =
+        parsedFromKind && sender?.client_kind === 'external' && parsePeerTarget(from) !== null
+          ? parsedFromKind
+          : null
       const targetId = await resolveRecipient(to)
       const message_id = insertMessage(db, {
         sender_id: senderId,
@@ -903,8 +930,8 @@ export async function startServer(opts: {
         broadcast_id: null,
         content: message,
         via_external_send: true,
+        from_kind,
       })
-      const sender = findSessionById(db, senderId)
       const pushed = registry.pushNotification(targetId, {
         sender_alias: sender?.alias ?? null,
         sender_id: senderId,
@@ -1615,6 +1642,7 @@ export async function startServer(opts: {
           const relayed = await relayToPeer(peerRelayUrl, {
             target: peerTarget,
             from_alias: sender.alias,
+            from_kind: sender.client_kind,
             content: message,
           }, opts.fetchImpl)
           return {

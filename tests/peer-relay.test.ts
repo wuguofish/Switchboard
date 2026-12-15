@@ -28,6 +28,9 @@ describe('relayToPeer', () => {
     const result = await relayToPeer('http://gw/', { target: { peer: 'home', alias: 'docs-writer' }, from_alias: '總機', content: 'hi' }, fetchImpl)
     expect(seen).toEqual({ to_peer: 'home', to_alias: 'docs-writer', from_alias: '總機', content: 'hi' })
     expect(result).toEqual({ envelope_id: 'env-1', peer: 'home', delivered_notification: true })
+
+    await relayToPeer('http://gw/', { target: { peer: 'home', alias: 'docs-writer' }, from_alias: '小煜', from_kind: 'antigravity', content: 'yo' }, fetchImpl)
+    expect(seen).toEqual({ to_peer: 'home', to_alias: 'docs-writer', from_alias: '小煜', from_kind: 'antigravity', content: 'yo' })
   })
 
   test('turns gateway errors into one readable message', async () => {
@@ -82,11 +85,11 @@ describe('send tool with a <peer>:<alias> target', () => {
     return (result.content as Array<{ text: string }>)[0]!.text
   }
 
-  test('relays through the local gateway when no local session matches', async () => {
+  test('relays through the local gateway with sender from_kind when no local session matches', async () => {
     const client = await connect('LINE總機')
     const result = await client.callTool({ name: 'send', arguments: { to: 'home:docs-writer', message: 'build is running late' } })
     expect(JSON.parse(text(result))).toEqual({ message_id: 'env-7', delivered_notification: false, via_peer: 'home' })
-    expect(relayCalls).toEqual([{ url: 'http://gw/peer/send', body: { to_peer: 'home', to_alias: 'docs-writer', from_alias: 'LINE總機', content: 'build is running late' } }])
+    expect(relayCalls).toEqual([{ url: 'http://gw/peer/send', body: { to_peer: 'home', to_alias: 'docs-writer', from_alias: 'LINE總機', from_kind: 'claude_code', content: 'build is running late' } }])
     await client.close()
   })
 
@@ -100,19 +103,32 @@ describe('send tool with a <peer>:<alias> target', () => {
     await sender.close()
   })
 
-  test('a remote sender\'s external row does not shadow the peer route', async () => {
-    // Mail from the other machine lands through /external/send and leaves an
-    // external row named office:LINE總機 behind.
+  test('a remote sender\'s external row (with or without from_kind) does not shadow the peer route', async () => {
+    // Mail from the other machine lands through /external/send (even carrying
+    // from_kind) and leaves an external row named home:docs-writer behind.
     const sender = await connect('sender')
     const landed = await fetch(`http://127.0.0.1:${TEST_PORT}/external/send`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ from: 'home:docs-writer', to: 'sender', message: 'hi' }),
+      body: JSON.stringify({ from: 'home:docs-writer', to: 'sender', message: 'hi', from_kind: 'antigravity' }),
     })
     expect(landed.status).toBe(200)
+    const unread = JSON.parse(text(await sender.callTool({ name: 'read_messages', arguments: {} }))).messages
+    expect(unread).toHaveLength(1)
+    expect(unread[0]).toMatchObject({
+      sender_alias: 'home:docs-writer',
+      sender_kind: 'antigravity',
+      via: 'peer',
+      content: 'hi',
+    })
+    expect(unread[0]).not.toHaveProperty('sender_notice')
+
     const result = await sender.callTool({ name: 'send', arguments: { to: 'home:docs-writer', message: 'reply' } })
     expect(JSON.parse(text(result)).via_peer).toBe('home')
-    expect(relayCalls).toHaveLength(1)
+    expect(relayCalls).toEqual([{
+      url: 'http://gw/peer/send',
+      body: { to_peer: 'home', to_alias: 'docs-writer', from_alias: 'sender', from_kind: 'claude_code', content: 'reply' },
+    }])
     await sender.close()
   })
 

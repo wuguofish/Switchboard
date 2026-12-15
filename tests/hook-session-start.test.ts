@@ -94,6 +94,9 @@ for (const mode of ['socket', 'monitor', 'channel'] as const) {
     expect(ctx).toContain('agrees to that specific action in an unmarked reply')
     expect(ctx).toContain('/external/send can reuse a name its session has released')
     expect(ctx).toContain('is not a go-ahead')
+    expect(ctx).toContain('via="peer"')
+    expect(ctx).toContain('"via": "peer"')
+    expect(ctx).toContain('via="peer" and kind are not\nproof of identity on their own')
   })
 }
 

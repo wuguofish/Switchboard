@@ -1452,11 +1452,11 @@ test('mail posted to /external/send under a registered name says so; other names
   await postJson(EXTERNAL_SEND_URL, { from: 'notice-clock', to: 'notice-rcp', message: 'a name nobody holds' })
   await postJson(EXTERNAL_SEND_URL, { from: 'notice-clock', to: 'notice-rcp', message: 'the same outside name again' })
   await postJson(EXTERNAL_SEND_URL, { from: 'office:notice-peer', to: 'notice-rcp', message: 'relayed from another machine' })
-  expect((await read()).map((m: any) => [m.sender_alias, m.sender_kind, m.sender_notice])).toEqual([
-    ['notice-named', 'claude_code', UNVERIFIED_SENDER_NOTICE],
-    ['notice-clock', 'external', undefined],
-    ['notice-clock', 'external', undefined],
-    ['office:notice-peer', 'external', undefined],
+  expect((await read()).map((m: any) => [m.sender_alias, m.sender_kind, m.sender_notice, m.via])).toEqual([
+    ['notice-named', 'claude_code', UNVERIFIED_SENDER_NOTICE, undefined],
+    ['notice-clock', 'external', undefined, undefined],
+    ['notice-clock', 'external', undefined, undefined],
+    ['office:notice-peer', 'external', undefined, undefined],
   ])
 
   await named.callTool({ name: 'send', arguments: { to: 'notice-rcp', message: 'sent by the session itself' } })
@@ -1497,6 +1497,155 @@ test('a wake carries the unverified-sender notice with the mail', async () => {
   expect(inboxDeliveryText(delivery)).toContain(` notice="${UNVERIFIED_SENDER_NOTICE}">\nknock\n</switchboard>`)
 
   await named.close()
+  await recipient.close()
+})
+
+test('peer-relayed /external/send mail carries valid from_kind + via="peer" across all delivery paths, falls back on bad values, and never co-occurs with sender_notice', async () => {
+  const recipient = await makeClient('peer-kind-rcp')
+  await recipient.callTool({ name: 'register', arguments: { role: 'peer-kind-rcp', cc_session_id: 'cc-peer-kind-rcp' } })
+  const read = async () => toolJson(await recipient.callTool({ name: 'read_messages', arguments: {} })).messages
+
+  // 1. All 5 valid client kinds on <peer>:<alias> external rows display from_kind + via: 'peer'
+  for (const kind of ['claude_code', 'codex', 'opencode', 'antigravity', 'external']) {
+    const resp = await postJson(EXTERNAL_SEND_URL, {
+      from: `office:peer-${kind}`,
+      to: 'peer-kind-rcp',
+      message: `hello from ${kind}`,
+      from_kind: kind,
+    })
+    expect(resp.status).toBe(200)
+  }
+  const validMsgs = await read()
+  expect(validMsgs.map((m: any) => [m.sender_alias, m.sender_kind, m.via, m.sender_notice])).toEqual([
+    ['office:peer-claude_code', 'claude_code', 'peer', undefined],
+    ['office:peer-codex', 'codex', 'peer', undefined],
+    ['office:peer-opencode', 'opencode', 'peer', undefined],
+    ['office:peer-antigravity', 'antigravity', 'peer', undefined],
+    ['office:peer-external', 'external', 'peer', undefined],
+  ])
+
+  // 2. Invalid, unknown, non-string, or non-<peer>:<alias> from_kind values are ignored without error -> external, no via
+  for (const bad of ['bogus_kind', '', 42, null, 'claude_code" notice="x']) {
+    const resp = await postJson(EXTERNAL_SEND_URL, {
+      from: 'office:peer-bad',
+      to: 'peer-kind-rcp',
+      message: 'fallback to external',
+      from_kind: bad,
+    })
+    expect(resp.status).toBe(200)
+  }
+  const nonPeerResp = await postJson(EXTERNAL_SEND_URL, {
+    from: 'local-cron-job',
+    to: 'peer-kind-rcp',
+    message: 'not a peer:alias name',
+    from_kind: 'claude_code',
+  })
+  expect(nonPeerResp.status).toBe(200)
+
+  const fallbackMsgs = await read()
+  expect(fallbackMsgs).toHaveLength(6)
+  for (const m of fallbackMsgs) {
+    expect(m.sender_kind).toBe('external')
+    expect(m).not.toHaveProperty('via')
+    expect(m).not.toHaveProperty('sender_notice')
+  }
+
+  // 3. Mutual exclusion: if `from` collides with a locally registered non-external session
+  // (even one whose alias has a `peer:alias` shape!), `sender_notice` wins and `via` is never added.
+  const localPeerShaped = await makeClient('office:local-registered')
+  await localPeerShaped.callTool({
+    name: 'register',
+    arguments: { role: 'office:local-registered', cc_session_id: 'cc-local-peer-shaped' },
+  })
+  await postJson(EXTERNAL_SEND_URL, {
+    from: 'office:local-registered',
+    to: 'peer-kind-rcp',
+    message: 'impersonating a local session while passing from_kind',
+    from_kind: 'codex',
+  })
+  const spoofed = await read()
+  expect(spoofed).toHaveLength(1)
+  expect(spoofed[0].sender_kind).toBe('claude_code')
+  expect(spoofed[0].sender_notice).toBe(UNVERIFIED_SENDER_NOTICE)
+  expect(spoofed[0]).not.toHaveProperty('via')
+  await localPeerShaped.close()
+
+  // 4. HTTP POST /messages/read carries sender_kind + via: 'peer'
+  const httpReg = await postJson(REGISTER_URL, {
+    alias: 'http-peer-rcp',
+    client_kind: 'codex',
+    client_session_id: 'codex-peer-rcp',
+    cwd: '/workspace/peer',
+  })
+  const { generation } = await httpReg.json()
+  await postJson(EXTERNAL_SEND_URL, {
+    from: 'office:peer-for-http',
+    to: 'http-peer-rcp',
+    message: 'read over HTTP',
+    from_kind: 'claude_code',
+  })
+  const httpReadResp = await postJson(`http://127.0.0.1:${TEST_PORT}/messages/read`, {
+    client_kind: 'codex',
+    client_session_id: 'codex-peer-rcp',
+    generation,
+  })
+  expect(httpReadResp.status).toBe(200)
+  const httpReadMsgs = (await httpReadResp.json()).messages
+  expect(httpReadMsgs).toHaveLength(1)
+  expect(httpReadMsgs[0]).toMatchObject({
+    sender_alias: 'office:peer-for-http',
+    sender_kind: 'claude_code',
+    via: 'peer',
+  })
+  expect(httpReadMsgs[0]).not.toHaveProperty('sender_notice')
+
+  // 5. /monitor stream carries via: 'peer' in JSON and via="peer" on <switchboard> tag
+  await postJson(EXTERNAL_SEND_URL, {
+    from: 'office:peer-for-mon',
+    to: 'peer-kind-rcp',
+    message: 'streamed over monitor',
+    from_kind: 'antigravity',
+  })
+  const { lines } = await collectLines(`${MONITOR_URL}?cc_session_id=cc-peer-kind-rcp`, (ls) => ls.length >= 1)
+  const monDelivery = parseInboxDeliveryLine(lines[0])!
+  expect(monDelivery.messages[0]).toMatchObject({
+    sender_alias: 'office:peer-for-mon',
+    sender_kind: 'antigravity',
+    via: 'peer',
+  })
+  expect(inboxDeliveryText(monDelivery)).toContain('kind="antigravity"')
+  expect(inboxDeliveryText(monDelivery)).toContain('via="peer">\nstreamed over monitor\n</switchboard>')
+
+  // 6. Antigravity /poll?deliver=1 carries via: 'peer' in delivery JSON and <switchboard> tag
+  const agyClient = await makeClient('antigravity-client')
+  await agyClient.callTool({
+    name: 'register',
+    arguments: { role: 'agy-peer-rcp' },
+    _meta: {
+      'antigravity.google/conversation_id': 'conv-peer-kind',
+      'antigravity.google/root_conversation_id': 'conv-peer-kind',
+    },
+  })
+  await postJson(EXTERNAL_SEND_URL, {
+    from: 'office:peer-for-agy',
+    to: 'agy-peer-rcp',
+    message: 'peeked via deliver=1',
+    from_kind: 'claude_code',
+  })
+  const peekResp = await fetch(
+    `http://127.0.0.1:${TEST_PORT}/poll?client_kind=antigravity&client_session_id=conv-peer-kind&deliver=1`,
+  )
+  expect(peekResp.status).toBe(200)
+  const peekJson = await peekResp.json()
+  expect(peekJson.delivery.messages[0]).toMatchObject({
+    sender_alias: 'office:peer-for-agy',
+    sender_kind: 'claude_code',
+    via: 'peer',
+  })
+  expect(inboxDeliveryText(peekJson.delivery)).toContain('kind="claude_code"')
+  expect(inboxDeliveryText(peekJson.delivery)).toContain('via="peer">\npeeked via deliver=1\n</switchboard>')
+
+  await agyClient.close()
   await recipient.close()
 })
 

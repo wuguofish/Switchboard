@@ -272,7 +272,7 @@ Antigravity CLI（`agy`）的頂層對話同樣使用同一套 MCP 工具並保�
   `from` 填的名字不做檢查。名字查到的是一個種類不是 `external` 的 session 時也收，信上顯示的就是那個 session 的名字和種類，
   所以這種信送到收件人手上時會帶一句「不一定是那個 session 寄的」的提醒（JSON 裡是 `sender_notice`，
   `<switchboard>` 標籤上是 `notice="…"`）。其他情況寄件人是一列 `external`（排程的名字、別台機器的 `<peer>:<alias>`、
-  當下沒人持有的名字，例如某個不在線上的 session 的名字），種類顯示 `external`，沒有提醒。
+  當下沒人持有的名字，例如某個不在線上的 session 的名字），種類顯示 `external`，沒有提醒。若寄件列為 `external`、`from` 為 `<peer>:<alias>` 且帶入合法的選填 `from_kind`（跨機轉送時由 `line-gateway` 帶入對面回報的種類），寄件列仍維持 `external`，但該封信會顯示該 `from_kind` 並多帶 `via: "peer"`（標籤上為 `via="peer"`）；未帶或未知的 `from_kind` 一律忽略不報錯。`/external/send` 不驗證 `from_kind`，因此 `via="peer"` 與 `kind` 不能單獨當作身分證明。
   升級前已在信箱裡的信一律沒有提醒；沒有提醒也不能證明寄件人的身分。
 - `POST /register` — 給不持 MCP 連線的 peer（例如 codex-bridge 的 waker）用的 HTTP 註冊。JSON body：
   `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
@@ -314,7 +314,7 @@ Antigravity CLI（`agy`）的頂層對話同樣使用同一套 MCP 工具並保�
   - `antigravity` 列另可加 `&deliver=1` 做零等待取信：續租但不標已讀，回傳 `{status: "unread" | "empty", generation, delivery, polling}`（搭配 `POST /messages/ack` 確認）。布林值 `polling` 表示此對話當下是否已有長輪詢在等信。零等待查詢本身不會登記為 waiter。
 - `GET /monitor?cc_session_id=<uuid>` — 為 Claude Code 的 `Monitor` tool 設計的長駐 chunked text stream，每行一個 event：
   - `hello <alias>` — 連上時的 baseline，inbox 空時才發
-  - `inbox <json>` — 未讀訊息本身，`{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, sender_notice?}]}`；連上時有未讀就發、之後每有 `send` / `broadcast` 到就發，送出同時把那些列標成已讀
+  - `inbox <json>` — 未讀訊息本身，`{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, via?, sender_notice?}]}`；連上時有未讀就發、之後每有 `send` / `broadcast` 到就發，送出同時把那些列標成已讀
   - `heartbeat <iso-ts>` — 每 4 hr 靜默時發一次的可見時間 tick，例如 `heartbeat 2026-04-24(五)T13:38:25+08:00`；日期後面的 `(X)` 是台北時間的星期，訂閱端直接讀它就好，自己從日期推算會在 UTC／台北的換日邊界出錯（每 240s 還會發一個無訊息空白 byte 維持 Bun `idleTimeout` 不砍 stream）
   - 在 `/monitor` 網址後面加 `&heartbeat_secs=N` 可以自訂間隔（下限 240、上限 86400）。對 LLM 訂閱端來說每次心跳喚醒都是冷啟動——prompt cache 早就過期，整包 context 等於用寫入價重寫一次——所以間隔就是成本旋鈕，拉長一倍、閒置消耗就少一半。
 
