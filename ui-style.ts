@@ -126,8 +126,8 @@ dt { font-weight: bold; }
 dd { margin: 0 0 1rem; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; margin-bottom: 1rem; }
 .toolbar .hint { margin: 0; }
-.toolbar button { padding: .4rem .85rem; font-weight: 600; background: var(--paper); color: var(--ink); border: 1px solid var(--line); }
-.toolbar button:hover { border-color: var(--muted); filter: none; }
+.toolbar button { padding: .4rem .85rem; font-weight: 600; background: var(--paper); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); }
+.toolbar button:hover { background: var(--wash); filter: none; }
 .inbox-list { display: grid; gap: .625rem; }
 .mail-row { display: block; text-align: left; width: 100%; padding: .9rem 1.25rem; font-weight: 400; color: var(--ink); background: color-mix(in srgb, var(--paper) 55%, var(--desk)); border: 1px solid var(--line); border-radius: .75rem; }
 .mail-row .mail-head { font-weight: 500; }
