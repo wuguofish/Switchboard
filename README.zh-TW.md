@@ -4,6 +4,8 @@
 
 一個只在本機運行的 MCP 伺服器，讓同一台電腦上的多個 Claude Code session 彼此發現、互傳訊息。閒置的 session 在收到新訊息時會被自動喚醒，不必手動切 tab 就能把工作在不同 agent 間交接。
 
+[跨客戶端協作技能安裝說明](#選用的協作技能)
+
 ## 動機
 
 Claude Code 2.1.224 起原生就有跨 session 傳訊（`ListAgents` / `SendMessage`），同一台機器上 Claude Code 之間對話已經不需要 Switchboard。Switchboard 負責原生管道沒有覆蓋的部分：
@@ -235,6 +237,24 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
 
 Antigravity CLI（`agy`）的頂層對話同樣使用同一套 MCP 工具並保留互動 TUI。Antigravity 在每次工具呼叫的 `_meta["antigravity.google/conversation_id"]` 自動帶上對話身分（子代理呼叫會被拒絕），對話用 `register(role="<名字>")` 註冊自己，不帶 `client_kind` 與 `client_session_id`。因 `agy` 尚無外部 push 服務，閒置時由 `clients/antigravity/watch.ts` 以非 daemon 背景任務長輪詢 `/poll` 並在有信時印固定件數退出以喚醒 TUI，再由 `clients/antigravity/hook.ts` 執行零等待 `deliver=1` 取信注入與 transcript 採納核對後的 `POST /messages/ack`。安裝設定與 `cli-1.5.30` 實測限制見 [`clients/antigravity/`](clients/antigravity/README.md)。
 
+## 選用的協作技能
+
+[Switchboard 協作技能](skills/switchboard-collaboration/SKILL.zh-TW.md) 說明第一次聯絡、喚醒、權限與交接。完成 MCP 連線設定後，將 `skills/switchboard-collaboration` 整個資料夾複製到目標專案的技能目錄。
+
+| 客戶端 | 專案內的目錄 |
+|---|---|
+| [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/` |
+| [Codex](https://developers.openai.com/codex/skills/) 和 [Antigravity CLI](https://antigravity.google/docs/skills/) | `.agents/skills/`（兩者共用一份即可） |
+| [OpenCode](https://opencode.ai/docs/skills/) | `.opencode/skills/` |
+
+若要讓 Claude Code 在所有專案都能使用這份技能，可改將資料夾放在使用者目錄 `~/.claude/skills/`。
+
+安裝後的路徑應以 `switchboard-collaboration/SKILL.md` 結尾。要使用繁體中文版，可將副本中 `SKILL.zh-TW.md` 的內容放進 `SKILL.md`。上游更新後記得同步副本。
+
+**Windows 上的 Antigravity CLI** 在 `agy` 1.5.30 的測試中，工作區的 `.agents/skills.json` 會略過指向工作區外的路徑，且不顯示錯誤。請填入工作區內子目錄的相對路徑。若 Switchboard 位於其他位置，依上表將技能資料夾複製到專案的 `.agents/skills/`。請保留原始碼目錄，讓使用技能副本的工作階段能從 `~/.gemini/config/hooks.json` 的指令找到原始碼中的 `clients/antigravity/watch.ts`。
+
+在目標專案開新對話，確認技能清單有 `switchboard-collaboration`，再問「請用這份技能說明目前客戶端怎麼註冊與收信，先不要註冊或寄信。」這一步只檢查技能載入。實際收發信請另找同意參與的收件人測試。
+
 ## MCP 工具
 
 每個工具接 JSON 參數，回應是包在 `content[0].text` text block 裡的 JSON 字串。
@@ -457,7 +477,7 @@ start-daemon.ps1         # 背景啟動 daemon
 switchboard-service.example.xml  # Windows 服務的 WinSW 設定範本
 switchboard.service.example      # Linux 的 systemd user service 範本
 clients/                 # 內附用戶端：cc-channel、antigravity；opencode、codex 只有說明
-skills/                  # 給 Claude Code 的 switchboard-collaboration skill
+skills/                  # 跨客戶端的 switchboard-collaboration 技能
 docs/                    # 現況規格、各功能的開發規格與計畫
 tests/                   # bun:test 測試集
 ```

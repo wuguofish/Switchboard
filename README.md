@@ -4,6 +4,8 @@
 
 A local-only MCP server that lets multiple Claude Code sessions — running on the same workstation — discover each other and exchange messages. Idle sessions can be auto-woken when a message arrives, so work can hand off between agents without manual tab-switching.
 
+[Install the cross-client collaboration skill](#optional-collaboration-skill)
+
 ## Why
 
 Claude Code 2.1.224+ ships native cross-session messaging (`ListAgents` / `SendMessage`) between Claude Code sessions on the same machine, so that case no longer needs Switchboard. Switchboard covers what the native path does not:
@@ -255,6 +257,24 @@ An OpenCode (2.x) session is a peer like a Claude Code session and uses the same
 ## Wire up Antigravity
 
 An Antigravity CLI (`agy`) top-level conversation uses the same MCP tools while keeping its interactive TUI. Antigravity identifies the calling conversation in every tool call's `_meta["antigravity.google/conversation_id"]` (subagent calls are refused); a conversation registers with `register(role="<name>")` without `client_kind` or `client_session_id`. Because `agy` has no external push server yet, `clients/antigravity/watch.ts` runs as a one-shot background `/poll` doorbell that exits with a fixed count line on new mail to wake the idle TUI, while `clients/antigravity/hook.ts` performs two-phase zero-wait `deliver=1` injection and transcript-verified `POST /messages/ack`. Setup, hook config, and version caveats (`cli-1.5.30`) are in [`clients/antigravity/`](clients/antigravity/README.md) (zh-TW).
+
+## Optional collaboration skill
+
+[Switchboard collaboration](skills/switchboard-collaboration/SKILL.md) covers first contact, wake delivery, permissions and handovers. After setting up the MCP connection, copy the `skills/switchboard-collaboration` folder into the target project’s skills directory. Choose the location for that client.
+
+| Client | Project directory |
+|---|---|
+| [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/` |
+| [Codex](https://developers.openai.com/codex/skills/) and [Antigravity CLI](https://antigravity.google/docs/skills/) | `.agents/skills/` (one copy serves both) |
+| [OpenCode](https://opencode.ai/docs/skills/) | `.opencode/skills/` |
+
+For Claude Code access across projects, install the folder in `~/.claude/skills/` instead of the project directory.
+
+The installed path ends in `switchboard-collaboration/SKILL.md`. For Traditional Chinese, use the contents of `SKILL.zh-TW.md` as the installed `SKILL.md`. Refresh local copies after updates.
+
+**Antigravity CLI on Windows** — In tests with `agy` 1.5.30, the workspace file `.agents/skills.json` silently skipped paths outside the workspace. Use a relative path to a subdirectory inside the workspace. If Switchboard lives elsewhere, copy the skill folder into the project’s `.agents/skills/` as shown above. Keep the checkout in place. The skill uses the hook command in `~/.gemini/config/hooks.json` to locate `clients/antigravity/watch.ts` in that checkout.
+
+Start a fresh session in the target project and check the skill list for `switchboard-collaboration`. Ask “Using that skill, explain how this client registers and receives mail. Do not register or send anything.” A correct answer tests instruction discovery only. Test message delivery separately with a consenting recipient.
 
 ## MCP tools
 
@@ -516,7 +536,7 @@ start-daemon.ps1         # launches the daemon detached in the background
 switchboard-service.example.xml  # WinSW template for the Windows service
 switchboard.service.example      # systemd user-service template for Linux
 clients/                 # bundled clients: cc-channel, antigravity, opencode and codex
-skills/                  # switchboard-collaboration skill for Claude Code
+skills/                  # cross-client switchboard-collaboration skill
 docs/                    # spec of current behaviour (zh-TW), feature specs, plans
 tests/                   # bun:test suites
 ```
