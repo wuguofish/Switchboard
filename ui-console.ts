@@ -223,7 +223,7 @@ ${view.sessions.map(session => sessionRowHtml(session, tickedIds.has(session.id)
 <div class="sheet letter">
 <div class="from">寄件人　<strong>${escapeHtml(view.human_name)}</strong> ${kindHtml('human')}</div>
 <textarea aria-label="信件內容" name="message" required maxlength="${MESSAGE_MAX_LENGTH}" placeholder="要說明的事…">${escapeHtml(view.draft?.message ?? '')}</textarea>
-<div class="send"><span class="hint">多人收信時，信末會附上收件人名單。<br>群寄包含離線成員；Codex、OpenCode 收信會喚醒對話，各用一輪額度。</span>
+<div class="send"><span class="hint">群寄包含離線成員，多人收信時，信末會附上收件人名單。<br>已離線的 Codex、OpenCode 收信會被喚醒，會耗用一輪額度。</span>
 <button type="submit">寄出 ↗</button></div>
 </div>
 </section>
