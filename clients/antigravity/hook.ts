@@ -49,7 +49,7 @@ export interface HookRuntimeOptions {
 
 interface PeekResponse {
   status: 'no-session' | 'empty' | 'unread'
-  polling?: boolean
+  polling?: unknown
   generation?: number
   delivery?: InboxDelivery | null
 }
@@ -287,11 +287,10 @@ export async function runAntigravityHook(
         createdAtMs: now,
       })
 
-      const watcherHealthy = peek.polling === true
       const injectedText = formatInjectedDelivery(
         delivery,
         deliveryId,
-        watcherHealthy ? undefined : WATCHER_REARM_NOTICE,
+        peek.polling === false ? WATCHER_REARM_NOTICE : undefined,
       )
 
       return {
@@ -358,7 +357,7 @@ export async function runAntigravityHook(
         saveSessionState(stateDir, emptySessionState(conversationId))
       }
 
-      if (peek.polling !== true) {
+      if (peek.polling === false) {
         return {
           decision: 'continue',
           reason: `Switchboard background watcher is not running; start clients/antigravity/watch.ts --session ${conversationId} in the background before going idle.`,

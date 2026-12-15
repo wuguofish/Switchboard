@@ -645,6 +645,34 @@ test('degrades to count-only reminder after 3 unconfirmed injections, preserves 
 
 // --- 5. Stop hook watcher recovery (even after lease expiry), atomic watcher lock, and CLI subprocesses ---
 
+test('only an explicit polling=false requests a watcher in Stop and PreInvocation', async () => {
+  for (const polling of [undefined, null, 'false', 0, false, true]) {
+    const conversationId = `polling-${typeof polling}-${polling}`
+    // JSON serialization omits undefined, as in an older daemon response.
+    const peek = (body: Record<string, unknown>) => Object.assign(
+      async () => Response.json({ ...body, polling, generation: 1 }),
+      { preconnect: fetch.preconnect },
+    )
+    const stop = await runAntigravityHook({
+      conversationId, hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL',
+    }, { stateDir, fetchImpl: peek({ status: 'empty', delivery: null }) })
+    if (polling === false) expect(stop.decision).toBe('continue')
+    else expect(stop).toEqual({})
+
+    const pre = await runAntigravityHook({
+      conversationId, hookEventName: 'PreInvocation', initialNumSteps: 1,
+    }, { stateDir, fetchImpl: peek({
+      status: 'unread',
+      delivery: { messages: [{
+        id: 'msg', sender_alias: 'peer', sender_kind: 'codex', created_at: 'now', content: 'mail body',
+      }] },
+    }) })
+    const injected = extractInjectedSystemText(pre)
+    expect(injected).toContain('mail body')
+    expect(injected.includes('re-arm clients/antigravity/watch.ts')).toBe(polling === false)
+  }
+})
+
 test('Stop hook prompts to re-arm watcher even when old 5-min lease expired, honors continuationActive, and atomic lock prevents old watcher from deleting new lock', async () => {
   const agy = await makeClient('antigravity-client')
   await asAgy(agy, 'conv-stop', 'register', { role: 'xiaoyu' })
