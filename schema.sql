@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS messages (
     -- 1 when the mail came in through POST /external/send, where the sender
     -- is whatever name the caller typed.
     via_external_send INTEGER NOT NULL DEFAULT 0,
+    -- Peer-reported sender client_kind supplied via POST /external/send for
+    -- cross-machine `<peer>:<alias>` mail; NULL otherwise.
+    from_kind     TEXT,
     FOREIGN KEY (sender_id)    REFERENCES sessions(id),
     FOREIGN KEY (recipient_id) REFERENCES sessions(id)
 );

@@ -65,6 +65,17 @@ describe('inbox delivery text', () => {
     expect(parseInboxDeliveryLine(inboxDeliveryLine(noticed))).toEqual(noticed)
   })
 
+  test('via="peer" rides on the opening tag and survives the stream line', () => {
+    const peerMail: InboxDelivery = {
+      alias: 'w',
+      messages: [{ ...delivery.messages[0], sender_alias: 'office:CKB-檔案櫃阿宇', via: 'peer' }],
+    }
+    expect(inboxDeliveryText(peerMail)).toBe(
+      '<switchboard from="office:CKB-檔案櫃阿宇" kind="claude_code" at="2026-09-15T16:00:00+08:00" via="peer">\ndo the thing\nsecond line\n</switchboard>',
+    )
+    expect(parseInboxDeliveryLine(inboxDeliveryLine(peerMail))).toEqual(peerMail)
+  })
+
   test('quotes in an alias cannot break out of the attribute', () => {
     const quoted = inboxDeliveryText({ alias: 'w', messages: [{ ...delivery.messages[0], sender_alias: 'a"b' }] })
     expect(quoted).toContain('from="a&quot;b"')

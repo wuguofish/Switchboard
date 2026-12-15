@@ -298,7 +298,13 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   Otherwise the sender is an `external` row, found or newly made (a
   scheduler's name, another machine's `<peer>:<alias>`, a name no session
   holds right now, such as that of a session that is offline): the mail
-  shows kind `external` and carries no notice. Mail already queued when the daemon was upgraded to
+  shows kind `external` and carries no notice. When `from` is a `<peer>:<alias>`
+  on an `external` row and the caller supplies a valid optional `from_kind`
+  (one of Switchboard's client kinds, as `line-gateway` forwards for cross-machine
+  mail), the row stays `external` while that message displays `from_kind` and
+  carries `via: "peer"` in JSON (`via="peer"` on the `<switchboard>` tag);
+  missing or unknown `from_kind` values are ignored without error. Neither
+  `from_kind` nor `via="peer"` is verified by `/external/send`. Mail already queued when the daemon was upgraded to
   this version carries none, however it came in.
 - `POST /register` — HTTP registration for peers that hold no MCP connection
   (e.g. the codex-bridge waker). JSON body:
@@ -352,7 +358,7 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   - For `antigravity` sessions, appending `&deliver=1` runs a zero-wait peek that renews the lease without marking mail read and returns `{status: "unread" | "empty", generation, delivery, polling}` (paired with `POST /messages/ack`). The boolean `polling` is true only while another request is waiting on this conversation’s long poll. The peek itself never registers a waiter.
 - `GET /monitor?cc_session_id=<uuid>` — persistent chunked text stream for Claude Code's `Monitor` tool. One line per event:
   - `hello <alias>` — baseline, emitted once on connect when inbox is empty
-  - `inbox <json>` — the unread messages themselves, `{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, sender_notice?}]}`, on connect if any are waiting and whenever a `send`/`broadcast` arrives; the rows are marked read as the line goes out
+  - `inbox <json>` — the unread messages themselves, `{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, via?, sender_notice?}]}`, on connect if any are waiting and whenever a `send`/`broadcast` arrives; the rows are marked read as the line goes out
   - `heartbeat <iso-ts>` — emitted every 4 hr of silence as a visible time tick, e.g. `heartbeat 2026-04-24(五)T13:38:25+08:00`; the `(X)` after the date is the Taipei weekday, so subscribers read it rather than deriving it and getting the UTC/Taipei day boundary wrong (a silent space byte goes out every 240s to keep Bun's `idleTimeout` from cutting the stream)
   - Append `&heartbeat_secs=N` to the `/monitor` URL to change that interval (clamped to 240..86400). Every heartbeat wake is a cold start for an LLM subscriber — the prompt cache has expired, so the whole context is rewritten at cache-write price — which makes the interval a direct cost knob: doubling it halves the idle burn.
 

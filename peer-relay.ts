@@ -38,7 +38,7 @@ export class PeerRelayError extends Error {}
 /** Asks the local gateway to deliver one message to a peer machine. */
 export async function relayToPeer(
   relayUrl: string,
-  input: { target: PeerTarget; from_alias: string; content: string },
+  input: { target: PeerTarget; from_alias: string; from_kind?: string; content: string },
   fetchImpl: typeof fetch = fetch,
 ): Promise<RelayResult> {
   let res: Response
@@ -50,6 +50,7 @@ export async function relayToPeer(
         to_peer: input.target.peer,
         to_alias: input.target.alias,
         from_alias: input.from_alias,
+        ...(input.from_kind ? { from_kind: input.from_kind } : {}),
         content: input.content,
       }),
       signal: AbortSignal.timeout(20_000),

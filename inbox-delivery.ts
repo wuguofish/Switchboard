@@ -14,6 +14,8 @@ export interface DeliveredMessage {
   created_at: string
   content: string
   is_broadcast: boolean
+  /** Present (`"peer"`) when the message arrived with a peer-reported `from_kind`; absent otherwise. */
+  via?: 'peer'
   /** What the reader should know about whether `sender_alias` really sent this; absent when there is nothing to say. */
   sender_notice?: string
 }
@@ -68,6 +70,7 @@ export function inboxDeliveryText(delivery: InboxDelivery): string {
       `kind="${attr(message.sender_kind)}"`,
       `at="${attr(message.created_at)}"`,
     ]
+    if (message.via) attrs.push(`via="${attr(message.via)}"`)
     if (message.is_broadcast) attrs.push('broadcast="true"')
     if (message.sender_notice) attrs.push(`notice="${attr(message.sender_notice)}"`)
     return `<switchboard ${attrs.join(' ')}>\n${body(message.content)}\n</switchboard>`
