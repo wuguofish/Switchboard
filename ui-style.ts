@@ -58,16 +58,17 @@ input { width: 1.12rem; height: 1.12rem; margin: 0; accent-color: var(--accent);
 .desk { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 2rem; align-items: start; }
 .write { position: sticky; top: 1rem; }
 .person { display: grid; grid-template-columns: 1fr auto; align-items: start; }
+.person:has(:focus-visible) { outline: .18rem solid var(--signal); outline-offset: -.18rem; }
 .person:first-child, .letters form:first-child button { border-radius: .8rem .8rem 0 0; }
 .person:last-child, .letters form:last-child button { border-bottom-left-radius: .8rem; border-bottom-right-radius: .8rem; }
 .person + .person, .letters form + form { border-top: 1px solid var(--line); }
-.person label { padding: .85rem 0 .85rem 1.25rem; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .7rem; }
-.person label input { margin-top: .25rem; }
-.title { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .5rem; }
+.person label { padding: .85rem 0 .85rem 1.25rem; display: block; }
+.side { position: relative; align-self: stretch; min-width: 4rem; padding: .85rem 1rem 0 .75rem; text-align: right; }
+.person:has(.side) { min-height: 5.75rem; }
 .person strong { font-size: .96875rem; font-weight: 700; }
 .mail-head, article header { font-size: 1rem; font-weight: 700; }
 .person:has(:checked), .kinds label:has(:checked) { background: var(--wash); box-shadow: inset .24rem 0 var(--accent); }
-.person a { padding: .8rem 1rem; font-size: .8125rem; text-decoration: none; }
+.person a { position: absolute; right: .5rem; top: 50%; transform: translateY(-50%); padding: .5rem; font-size: .8125rem; text-decoration: none; }
 .person a:hover, .bad { color: var(--signal); }
 .meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; margin-top: .1875rem; font-size: .8125rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .status { display: block; margin-top: .375rem; font-size: .875rem; line-height: 1.5; color: color-mix(in srgb, var(--ink) 72%, var(--muted)); }

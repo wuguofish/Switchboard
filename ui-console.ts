@@ -193,10 +193,10 @@ function sessionRowHtml(session: ConsoleSession, ticked: boolean): string {
   const id = escapeHtml(session.id)
   const status = session.status === null ? '' : `\n<span class="status">${escapeHtml(session.status)}</span>`
   return `<div class="person${session.online_reason === null ? ' off' : ''}">
-<label><input type="checkbox" name="to" value="${id}"${ticked ? ' checked' : ''}>
-<span><span class="title"><strong>${escapeHtml(session.alias)}</strong> ${kindHtml(session.kind)}</span>
+<label><input class="sr" type="checkbox" name="to" value="${id}"${ticked ? ' checked' : ''}>
+<span><strong>${escapeHtml(session.alias)}</strong>
 <span class="meta">${stateHtml(session.online_reason)}<span class="when">最近動作 ${escapeHtml(shortTaipeiTime(session.last_activity))}</span></span>${status}</span></label>
-<a href="/ui/unregister?id=${encodeURIComponent(session.id)}" aria-label="註銷 ${escapeHtml(session.alias)}">註銷</a>
+<span class="side">${kindHtml(session.kind)}<a href="/ui/unregister?id=${encodeURIComponent(session.id)}" aria-label="註銷 ${escapeHtml(session.alias)}">註銷</a></span>
 </div>`
 }
 
