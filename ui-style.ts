@@ -143,7 +143,7 @@ time { order: 1; margin-left: auto; font-weight: 400; font-variant-numeric: tabu
 .labels { margin-left: auto; display: flex; align-items: center; gap: .375rem; }
 .mail-preview { display: block; margin-top: .25rem; font-size: .875rem; color: color-mix(in srgb, var(--ink) 72%, var(--muted)); }
 article { margin-top: 1.25rem; padding: 1.5rem; }
-.to { list-style: none; padding: 0; margin: .5rem 0 0; display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; font-size: .8125rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.to { list-style: none; padding: 0; margin: .5rem 0 0; display: flex; flex-wrap: wrap; gap: .25rem .875rem; font-size: .8125rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .to li { display: flex; align-items: center; gap: .5rem; }
 .to-fold .to { display: grid; grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr)); gap: .3rem 2.5rem; margin-top: 0; }
 .to-fold .to li { justify-content: space-between; }
@@ -151,6 +151,8 @@ article { margin-top: 1.25rem; padding: 1.5rem; }
 .to li > span:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .4rem; }
 .to::before { content: "寄給"; }
 .to-fold .to::before { content: none; }
+.to li + li { padding-left: .875rem; border-left: 1px solid var(--line); }
+.to-fold .to li + li { padding-left: 0; border-left: 0; }
 .to .read, .to .unread { flex: none; }
 .to .read b { color: var(--accent); }
 .to-fold { margin-top: .5rem; font-size: .8125rem; color: var(--muted); }
