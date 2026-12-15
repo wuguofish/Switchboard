@@ -151,6 +151,7 @@ article { margin-top: 1.25rem; padding: 1.5rem; }
 .to li > span:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .4rem; }
 .to li > span:first-child::before { content: "→"; color: var(--accent); }
 .to .read, .to .unread { flex: none; }
+.to .read b { color: var(--accent); }
 .to-fold { margin-top: .5rem; font-size: .8125rem; color: var(--muted); }
 .to-fold summary { cursor: pointer; width: fit-content; }
 .to-fold summary .unread { padding: 0; background: none; font-size: inherit; }

@@ -90,7 +90,7 @@ test('shows read state, and a released name as released', async () => {
 
   const html = await page().text()
   expect(html).toContain('名字已釋放')
-  expect(html).toContain('已讀 ')
+  expect(html).toContain('<b aria-label="已讀">✓</b> ')
   expect(html).not.toContain('未讀')
 })
 

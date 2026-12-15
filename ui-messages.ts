@@ -121,7 +121,7 @@ function nameHtml(alias: string | null, kind: string | null): string {
 function recipientHtml(recipient: MailRecipient): string {
   const state = recipient.read_at === null
     ? '<span class="unread">未讀</span>'
-    : `<span class="read">已讀 ${escapeHtml(shortTaipeiTime(recipient.read_at))}</span>`
+    : `<span class="read" title="已讀"><b aria-label="已讀">✓</b> ${escapeHtml(shortTaipeiTime(recipient.read_at))}</span>`
   return `<li><span>${nameHtml(recipient.alias, recipient.kind)}</span>${state}</li>`
 }
 
