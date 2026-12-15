@@ -316,7 +316,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 1. `initialize` 認出 `antigravity-client`、或呼叫的 `_meta` 出現任何 `antigravity.google/` 命名空間的鍵時（該連線不屬於已綁定列或 OpenCode），立即將這條連線鎖定為 Antigravity 協定；從第一個 `tools/call` 起就要求上述兩個對話編號皆非空白且相等，且不得出現 `parent_conversation_id`；缺欄、不一致、子代理、同時混帶 OpenCode `_meta`、在已綁定或已屬 OpenCode 的連線上呼叫、或在工具參數傳入 `cc_session_id`／`client_kind`／`client_session_id` 時一律回工具錯誤，先於建列、自動綁定與續租。
 2. MCP `register` 參數與 HTTP `POST /register` 帶 `client_kind: "antigravity"` 時一律拒絕，禁止由其他連線或 HTTP 替任意對話編號建列。
 3. 建立新列或重啟已釋放列時 `role` 必填；對啟用中的列再次呼叫 `register` 時保留現有 `generation`（有帶新 `role` 則改名）。
-4. `unregister` 以外的工具呼叫成功後，若該列仍啟用且 `generation` 未變，更新 `last_activity` 與 `last_seen_at`。連線關閉（`DELETE /mcp`）時不釋放任何列，也不登記 MCP 推播通知。
+4. `unregister` 以外的工具呼叫成功後，若該列仍啟用且 `generation` 未變，更新 `last_activity` 與 `last_seen_at`。連線關閉（`DELETE /mcp`）時不釋放任何列，也不登記 MCP 推播通知；`initialize` 認出 `antigravity-client` 的連線對 `GET /mcp` 直接回 `405 Method Not Allowed`（依 MCP Streamable HTTP 規範表示不提供伺服器端 SSE 推播串流，避免 Bun 對空 `ReadableStream` 延遲送出 `200` 標頭而卡住 `agy` 的 Go HTTP 用戶端握手）。
 
 #### 1-4. Claude Code 的名字
 
