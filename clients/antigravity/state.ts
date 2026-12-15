@@ -70,10 +70,20 @@ export function formatInjectedDelivery(
 /**
  * Single centralized parser for `agy` transcript adoption (`cli-1.5.30`).
  *
- * Inspects ONLY the exact `expectedStepIndex` record in `transcriptPath` so a
- * late `PostInvocation` can never match an injection from a later step, and
- * identical message texts from different deliveries cannot collide.
- * Truncated lines, missing files, or shifted step positions return `false`.
+ * Scans the entire file so duplicate records at the same `step_index` (either
+ * valid-then-invalid or invalid-then-valid) are always rejected.
+ *
+ * Step position rule (verified on `cli-1.5.30`):
+ *   - On normal user turns, `Stop` continuations, and `invocationNum > 0` turns,
+ *     the host writes the `PreInvocation` injection directly at `expectedStepIndex`.
+ *   - On background-task wake turns, `initialNumSteps` is captured just before
+ *     the host appends the background completion step (`source: "SYSTEM"`), so
+ *     the host completion step occupies `expectedStepIndex` and our `SYSTEM_SDK`
+ *     injection lands immediately after any contiguous `source: "SYSTEM"` steps
+ *     at the start of `[expectedStepIndex, firstModelStepIndex)`.
+ *   - Scanning stops treating steps as candidates once any non-`SYSTEM` step
+ *     (such as `USER_EXPLICIT` or `MODEL`) precedes them, so a late `PostInvocation`
+ *     can never cross into a subsequent invocation.
  */
 export function isDeliveryAdoptedInTranscript(
   transcriptPath: string | null | undefined,
@@ -93,7 +103,9 @@ export function isDeliveryAdoptedInTranscript(
   }
 
   const marker = deliveryMarker(deliveryId)
-  let matchesAtExpectedIndex = 0
+  const recordsByStep = new Map<number, Array<Record<string, unknown>>>()
+  let markerMatchCount = 0
+  let matchedStepIndex: number | null = null
 
   for (const line of raw.split('\n')) {
     const trimmed = line.trim()
@@ -104,28 +116,43 @@ export function isDeliveryAdoptedInTranscript(
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
       record = parsed as Record<string, unknown>
     } catch {
-      // Truncated or malformed JSONL line: ignore safely; if it was our target line,
-      // we simply fail to find a valid DONE record and leave the mail unread.
       continue
     }
 
-    if (record.step_index !== expectedStepIndex) continue
-    matchesAtExpectedIndex++
-    if (matchesAtExpectedIndex > 1) return false
+    const idx = record.step_index
+    if (!Number.isSafeInteger(idx) || (idx as number) < 0) continue
+    const stepIdx = idx as number
+    const bucket = recordsByStep.get(stepIdx) ?? []
+    bucket.push(record)
+    recordsByStep.set(stepIdx, bucket)
 
     if (
+      stepIdx >= expectedStepIndex &&
       record.source === 'SYSTEM_SDK' &&
       record.type === 'SYSTEM_MESSAGE' &&
       record.status === 'DONE' &&
       typeof record.content === 'string' &&
       record.content.includes(marker)
     ) {
-      return true
+      markerMatchCount++
+      matchedStepIndex = stepIdx
     }
-    return false
   }
 
-  return false
+  if (markerMatchCount !== 1 || matchedStepIndex === null) return false
+
+  // Every step from expectedStepIndex..matchedStepIndex must appear uniquely
+  // (exactly 1 line per step_index), and any step preceding matchedStepIndex
+  // must be a host `source: "SYSTEM"` event (e.g. background task wakeup notice).
+  for (let s = expectedStepIndex; s <= matchedStepIndex; s++) {
+    const bucket = recordsByStep.get(s)
+    if (!bucket || bucket.length !== 1) return false
+    if (s < matchedStepIndex && bucket[0]!.source !== 'SYSTEM') {
+      return false
+    }
+  }
+
+  return true
 }
 
 export function writeJsonAtomic(filePath: string, data: unknown): void {

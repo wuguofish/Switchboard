@@ -58,6 +58,8 @@ Antigravity CLI（`agy`）的頂層對話是跟 Claude Code、Codex、OpenCode �
    }
    ```
 
+   **`timeout` 單位與逾時行為**：`hooks.json` 的 `"timeout": 10` 單位為**秒**（官方預認為 `30` 秒）。實測當 hook 執行超過 `timeout` 秒數時，宿主會切斷該 hook 並 **fail-open 放行**模型照常執行（不會卡死對話，未完成的注入也不會寫入 transcript，信件安全留在未讀）。
+
    **裝在全域 vs 工作區的差別**：同一層範圍內啟動的所有 `agy` 行程（包含 `agy -p` 的一次性無頭執行與子代理）都會觸發 `hook.ts`。`hook.ts` 會自動檢查該 `conversationId` 是否為已在 Switchboard 註冊的頂層對話；**未註冊的對話、`agy -p` 一次性工作與子代理一律直接輸出 `{}` 無聲放行**，不會取信也不會要求掛門鈴。
 
 3. **給 Antigravity 的說明**：把下一節貼進 `GEMINI.md`（或 `.agents/rules/switchboard.md`），並把 `<switchboard-repo>` 換成實際路徑。
@@ -93,7 +95,7 @@ Switchboard 是這台機器上不同 AI 工作階段互相找到、互傳訊息�
 
 - **投遞順序與系統訊息隔離**：`watch.ts` 的 `stdout` 會被宿主包成 `<SYSTEM_MESSAGE>`，因此門鈴只印固定英文字串與整數未讀件數（`SWITCHBOARD INBOX: N unread message(s) waiting.`），絕不印出寄件人名字或信件內文。信件內文一律由 `hook.ts` 透過 `inboxDeliveryTextWithPreamble` 產生，固定英文前言在最前面、同伴文字封裝在已跳脫的 `<switchboard>` 標籤內，最後附上 hook 自己產生的 `[switchboard-delivery-id: <uuid>]` 供採納核對。
 - **兩段式確認與有界降級**：`PostInvocation` 只在唯一匹配快照且 `transcript_full.jsonl` 的預期 `step_index` 出現帶該 `deliveryId` 的 `SYSTEM_SDK / SYSTEM_MESSAGE / DONE` 紀錄時才呼叫 `POST /messages/ack`。同一封信若連續注入 3 次仍未見採納紀錄（例如未來 `agy` 改動 transcript 格式），`hook.ts` 會自動停止注入全文，改發一次純件數提醒請模型改用 `read_messages()`，且 `Stop` hook 與 `watch.ts` 皆會遵守跨 turn 指數退避（5 秒起，上限 5 分鐘；新信追加時亦不會把舊信的失敗計數歸零）。
-- **在線與釋放**：`antigravity` 列不登記 MCP 推播通知，在線狀態誠實反映「目前有 `watch.ts` 掛著 `/poll`，或最近 5 分鐘內有 `/poll`／Hook 取信／成功 MCP 工具呼叫續租」。關閉 TUI 視窗時 `watch.ts` 偵測到父行程 `agy.exe` 結束即自動退出並釋放鎖檔；新啟動的 `watch.ts` 會原子取代舊鎖，舊行程清理時核對 token 不誤刪新鎖。
+- **在線與釋放**：`antigravity` 列不登記 MCP 推播通知，在線狀態誠實反映「目前有 `watch.ts` 掛著 `/poll`，或最近 5 分鐘內有 `/poll`／Hook 取信／成功 MCP 工具呼叫續租」。關閉 TUI 視窗時，`watch.ts` 會在當次 `/poll` 區段結束（最長 240 秒）重驗父行程 `agy.exe` 已結束後自動退出並釋放鎖檔（若啟動時無法從行程樹找到 `agy.exe` 祖先，例如獨立於終端之外手動啟動，`watch.ts` 會保守持續輪詢續租直到該列被 `unregister` 回傳 `no-session` 為止）；新啟動的 `watch.ts` 會原子取代舊鎖，舊行程清理時核對 token 不誤刪新鎖。
 
 ---
 
@@ -104,4 +106,4 @@ Switchboard 是這台機器上不同 AI 工作階段互相找到、互傳訊息�
 1. **MCP `tools/call` 的 `_meta["antigravity.google/*"]` 對話身分鍵**：daemon 依此辨識頂層對話與拒絕子代理。若未來版本移除此欄位，daemon 會直接回傳明確錯誤拒絕，不會悄悄退回連線綁定。
 2. **背景非 daemon 指令結束喚醒閒置對話**：若未來版本改變喚醒條件，閒置時將不會自動開新 turn，但使用者下次在 TUI 發言時 `PreInvocation` hook 仍會把未讀信帶入。
 3. **`transcript_full.jsonl` 的採納紀錄格式**：判讀邏輯集中於 `clients/antigravity/state.ts` 的 `isDeliveryAdoptedInTranscript()`（測試附有 `cli-1.5.30` 實錄 fixture）。若格式變更，自動注入會在 3 次未確認後自動降級為 `read_messages()` 件數提醒，不會掉信或無限洗版。
-4. **環境變數 `ANTIGRAVITY_CONVERSATION_ID`**：`watch.ts` 預設讀取此變數，亦可顯式傳入 `--session <conversationId>`（`Stop` hook 的補掛提醒會帶入官方 hook stdin 保證的 `conversationId`）。
+4. **環境變數 `ANTIGRAVITY_CONVERSATION_ID`**：`watch.ts` 預設讀取此變數，亦可顯式傳入 `--session <conversationId>`（`Stop` hook 的補掛提醒會帶入 `--session <conversationId>` 參數；即使顯式傳入 `--session`，若環境變數顯示當前為子代理仍會拒絕執行）。

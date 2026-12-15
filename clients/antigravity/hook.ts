@@ -358,7 +358,7 @@ export async function runAntigravityHook(
     if (!isWatcherHealthy(stateDir, conversationId, isPidAlive)) {
       return {
         decision: 'continue',
-        reason: `Switchboard background watcher is not running for session ${conversationId}; start clients/antigravity/watch.ts in the background before going idle.`,
+        reason: `Switchboard background watcher is not running; start clients/antigravity/watch.ts --session ${conversationId} in the background before going idle.`,
       }
     }
 

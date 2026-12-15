@@ -142,24 +142,61 @@ function extractInjectedSystemText(hookResult: Record<string, unknown>): string 
 
 // --- 1. Recorded cli-1.5.30 transcript fixture & parser boundaries ---
 
-test('cli-1.5.30 transcript fixture verifies exact step_index, deliveryId, and rejects shifted or truncated lines', () => {
-  expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 1, 'fixture-delivery-0001')).toBe(true)
+test('cli-1.5.30 verbatim transcript fixture verifies step_index, background wakeup SYSTEM offset, duplicate step rejection, and truncated lines', () => {
+  // Verbatim recorded fixture: Stop continuation wrote SYSTEM at step 2, PreInvocation (initialNumSteps=3) wrote SYSTEM_SDK at step 3.
+  expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 3, 'live-route-B-001')).toBe(true)
 
-  // Wrong deliveryId at step 1
-  expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 1, 'fixture-delivery-other')).toBe(false)
+  // Background wakeup case: if initialNumSteps was 2 just before host wrote `source: "SYSTEM"` at step 2,
+  // our `SYSTEM_SDK` injection at step 3 immediately follows that `SYSTEM` step and is accepted!
+  expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 2, 'live-route-B-001')).toBe(true)
 
-  // Shifted step_index (looking at 0 or 2 must NOT match the injection at step 1)
-  expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 0, 'fixture-delivery-0001')).toBe(false)
-  expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 2, 'fixture-delivery-0001')).toBe(false)
+  // Non-SYSTEM steps (step 0 USER_EXPLICIT, step 1 MODEL) between expectedStepIndex and step 3 MUST be rejected.
+  expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 0, 'live-route-B-001')).toBe(false)
+  expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 1, 'live-route-B-001')).toBe(false)
+  expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 4, 'live-route-B-001')).toBe(false)
+
+  // Wrong deliveryId
+  expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 3, 'live-route-other')).toBe(false)
+
+  // Duplicate step_index protection: both valid-then-invalid and invalid-then-valid at step 1 MUST return false!
+  const validLine = JSON.stringify({
+    step_index: 1,
+    source: 'SYSTEM_SDK',
+    type: 'SYSTEM_MESSAGE',
+    status: 'DONE',
+    content: deliveryMarker('dup-test-id'),
+  })
+  const invalidLine = JSON.stringify({
+    step_index: 1,
+    source: 'MODEL',
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    content: 'conflicting duplicate step_index',
+  })
+  const userLine = JSON.stringify({
+    step_index: 0,
+    source: 'USER_EXPLICIT',
+    type: 'USER_INPUT',
+    status: 'DONE',
+    content: 'hi',
+  })
+
+  const validThenInvalidPath = join(tempDir, 'dup-valid-first.jsonl')
+  writeFileSync(validThenInvalidPath, [userLine, validLine, invalidLine].join('\n') + '\n', 'utf8')
+  expect(isDeliveryAdoptedInTranscript(validThenInvalidPath, 1, 'dup-test-id')).toBe(false)
+
+  const invalidThenValidPath = join(tempDir, 'dup-invalid-first.jsonl')
+  writeFileSync(invalidThenValidPath, [userLine, invalidLine, validLine].join('\n') + '\n', 'utf8')
+  expect(isDeliveryAdoptedInTranscript(invalidThenValidPath, 1, 'dup-test-id')).toBe(false)
 
   // Missing file or truncated target JSON line
-  expect(isDeliveryAdoptedInTranscript(join(tempDir, 'nonexistent.jsonl'), 1, 'fixture-delivery-0001')).toBe(false)
+  expect(isDeliveryAdoptedInTranscript(join(tempDir, 'nonexistent.jsonl'), 3, 'live-route-B-001')).toBe(false)
 
   const truncatedPath = join(tempDir, 'truncated.jsonl')
   const rawFixture = readFileSync(FIXTURE_TRANSCRIPT, 'utf8').trim().split('\n')
-  // Cut the step 1 JSON line mid-way so it cannot parse
-  writeFileSync(truncatedPath, `${rawFixture[0]}\n${rawFixture[1]!.slice(0, 120)}`, 'utf8')
-  expect(isDeliveryAdoptedInTranscript(truncatedPath, 1, 'fixture-delivery-0001')).toBe(false)
+  // Cut the step 3 JSON line mid-way so it cannot parse
+  writeFileSync(truncatedPath, `${rawFixture[0]}\n${rawFixture[1]}\n${rawFixture[2]}\n${rawFixture[3]!.slice(0, 120)}`, 'utf8')
+  expect(isDeliveryAdoptedInTranscript(truncatedPath, 3, 'live-route-B-001')).toBe(false)
 
   // Non-DONE status is rejected
   const pendingPath = join(tempDir, 'pending.jsonl')
@@ -627,8 +664,32 @@ test('Stop hook prompts to re-arm watcher even when old 5-min lease expired, hon
   }, { daemonUrl: BASE, stateDir })
   expect(stopMissingWatcher).toMatchObject({
     decision: 'continue',
-    reason: expect.stringContaining('conv-stop'),
+    reason: expect.stringContaining('--session conv-stop'),
   })
+
+  // Subagent environment must still be refused by watch.ts even if `--session <rootId>` is explicitly passed!
+  const prevConv = process.env.ANTIGRAVITY_CONVERSATION_ID
+  const prevRoot = process.env.ANTIGRAVITY_ROOT_CONVERSATION_ID
+  const prevParent = process.env.ANTIGRAVITY_PARENT_CONVERSATION_ID
+  try {
+    process.env.ANTIGRAVITY_CONVERSATION_ID = 'sub-conv-1'
+    process.env.ANTIGRAVITY_ROOT_CONVERSATION_ID = 'conv-stop'
+    process.env.ANTIGRAVITY_PARENT_CONVERSATION_ID = 'conv-stop'
+    const subWatch = await runAntigravityWatch({
+      conversationId: 'conv-stop',
+      daemonUrl: BASE,
+      stateDir,
+    })
+    expect(subWatch).toEqual({ exitCode: 0, reason: 'invalid-context' })
+    expect(isWatcherHealthy(stateDir, 'conv-stop')).toBe(false)
+  } finally {
+    if (prevConv === undefined) delete process.env.ANTIGRAVITY_CONVERSATION_ID
+    else process.env.ANTIGRAVITY_CONVERSATION_ID = prevConv
+    if (prevRoot === undefined) delete process.env.ANTIGRAVITY_ROOT_CONVERSATION_ID
+    else process.env.ANTIGRAVITY_ROOT_CONVERSATION_ID = prevRoot
+    if (prevParent === undefined) delete process.env.ANTIGRAVITY_PARENT_CONVERSATION_ID
+    else process.env.ANTIGRAVITY_PARENT_CONVERSATION_ID = prevParent
+  }
 
   // When continuationActive is true, Stop hook never blocks again.
   const stopCont = await runAntigravityHook({
@@ -686,13 +747,26 @@ test('CLI subprocesses watch.ts and hook.ts run end-to-end with fixed count-only
   const watchScript = join(import.meta.dir, '..', 'clients', 'antigravity', 'watch.ts')
   const hookScript = join(import.meta.dir, '..', 'clients', 'antigravity', 'hook.ts')
 
+  // Expire initial lease so `list_sessions` only turns online once watch.ts is genuinely inside `/poll`.
+  const db = new Database(dbPath)
+  db.query(`UPDATE sessions SET last_seen_at = ? WHERE client_session_id = 'conv-cli'`)
+    .run(new Date(Date.now() - 10 * 60_000).toISOString())
+  db.close()
+
   // Spawn watch.ts as a real Bun subprocess waiting on /poll.
   const watchProc = Bun.spawn(
     [process.execPath, watchScript, '--session', 'conv-cli', '--daemon-url', BASE, '--state-dir', stateDir, '--timeout-s', '15'],
     { stdout: 'pipe', stderr: 'pipe' },
   )
 
-  await new Promise((r) => setTimeout(r, 120))
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline) {
+    const online = (await call(claude, 'list_sessions')).map((s: any) => s.alias)
+    if (online.includes('xiaoyu-custom-alias')) break
+    await new Promise((r) => setTimeout(r, 40))
+  }
+  expect((await call(claude, 'list_sessions')).map((s: any) => s.alias)).toContain('xiaoyu-custom-alias')
+
   await call(claude, 'send', { to: 'xiaoyu-custom-alias', message: 'real subprocess wake' })
 
   const exitCode = await watchProc.exited

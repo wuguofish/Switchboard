@@ -133,12 +133,13 @@ export async function runAntigravityWatch(opts: WatchRuntimeOptions = {}): Promi
   const envRoot = process.env.ANTIGRAVITY_ROOT_CONVERSATION_ID?.trim()
   const envParent = process.env.ANTIGRAVITY_PARENT_CONVERSATION_ID?.trim()
 
-  const conversationId = (opts.conversationId ?? envConv ?? '').trim()
-  if (!conversationId) {
+  // Always refuse subagent environments, even if `--session <rootId>` was passed on the command line.
+  if ((envParent && envParent.length > 0) || (envConv && envRoot && envConv !== envRoot)) {
     return { exitCode: 0, reason: 'invalid-context' }
   }
-  // Refuse subagent environments if invoked without an explicit top-level override.
-  if (!opts.conversationId && ((envParent && envParent.length > 0) || (envRoot && envRoot !== conversationId))) {
+
+  const conversationId = (opts.conversationId ?? envConv ?? '').trim()
+  if (!conversationId) {
     return { exitCode: 0, reason: 'invalid-context' }
   }
 
