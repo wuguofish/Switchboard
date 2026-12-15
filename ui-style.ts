@@ -91,10 +91,9 @@ input { width: 1.12rem; height: 1.12rem; margin: 0; accent-color: var(--accent);
 .tag.peer { --k: var(--peer); }
 .tag.warn, .unread { --k: var(--signal); }
 .letter { padding: 0 1.5rem 1.3rem; }
-.from { padding: .95rem 0; border-bottom: 1px solid var(--line); color: var(--muted); }
-.from strong { color: var(--ink); }
-textarea { display: block; background: transparent; width: 100%; height: 14rem; resize: vertical; margin: 0 0 1rem; line-height: 1.75; padding: 1rem 0; border: none; border-bottom: 1px solid var(--line); }
-textarea:focus { outline: none; border-bottom-color: var(--accent); }
+.letter::before { content: ""; display: block; height: .43rem; border-radius: .7rem .7rem 0 0; margin: 0 -1.45rem; background: repeating-linear-gradient(-55deg,var(--stamp) 0 1rem,transparent 1rem 2rem,var(--accent) 2rem 3rem,transparent 3rem 4rem); }
+.from { padding: 1.1rem 0; border-bottom: 1px dashed var(--line); }
+textarea { display: block; background: repeating-linear-gradient(transparent 0 calc(2rem - 1px),var(--line) calc(2rem - 1px) 2rem); width: 100%; height: 14rem; resize: vertical; margin: 1rem 0 1.5rem; line-height: 2rem; padding: 0; border: none; }
 textarea::placeholder { color: var(--muted); }
 .send button { margin-left: auto; }
 fieldset { padding: 0; border: 0; margin: 1.75rem 0 0; }
