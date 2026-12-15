@@ -709,6 +709,7 @@ export function releaseStaleActiveSessions(
     .query<{ id: string }, [string]>(
       `SELECT id FROM sessions
        WHERE released_at IS NULL
+         AND client_kind != 'human'
          AND CASE
            WHEN last_seen_at IS NOT NULL AND last_seen_at > last_activity
              THEN last_seen_at

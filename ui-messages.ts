@@ -175,6 +175,7 @@ export function renderRecentMailPage(mails: RecentMail[], limit = RECENT_MAIL_LI
 </head>
 <body>
 <h1>最新 ${limit} 筆信</h1>
+<p class="note"><a href="/ui">操作台</a></p>
 <p class="note">新的在上面，重新整理頁面看最新的。已讀滿 7 天和被收回的信不在資料庫裡。</p>
 ${body}
 </body>

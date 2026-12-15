@@ -85,6 +85,7 @@ Environment variables (all optional):
 | `SWITCHBOARD_CLAUDE_DIR` | `<homedir>/.claude` | Claude Code's home: socket delivery and alias mirroring read `sessions/`, the startup check reads `settings.json` |
 | `SWITCHBOARD_CODEX_WS_URL` | unset | WebSocket address of the Codex app-server (e.g. `ws://127.0.0.1:45888`). Codex peers are woken only when it is set |
 | `SWITCHBOARD_OPENCODE_SERVICE_FILE` | unset | Path of the OpenCode 2.x background service's `service.json` (usually `~/.local/state/opencode/service.json`). OpenCode peers are woken, and named after their session titles, only when it is set; the address and password are read from it each time |
+| `SWITCHBOARD_HUMAN_NAME` | `human` | The name mail from the browser console (`/ui`) is sent under; sessions reply to it with `send` |
 | `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | Local line-gateway that carries `<peer>:<alias>` sends to another machine |
 
 ### Run in the background (recommended)
@@ -287,6 +288,7 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
 - `POST /mcp`, `GET /mcp`, `DELETE /mcp` — MCP Streamable HTTP transport
 - `GET /sessions` — the sessions currently online here (`alias`, `client_kind`, timestamps, `status`); the local line-gateway reads it to answer a peer machine asking who is online.
 - `GET /ui/messages` — a page for the person running this Switchboard: the 30 most recent mails in the database, newest first, with sender, recipients and read state (a broadcast is one item). Open `http://127.0.0.1:9876/ui/messages` in a browser on the same machine. Looking does not mark anything read. The page has no script and escapes everything it shows, and it answers only requests whose `Host` is the loopback address, so another site cannot read it through DNS rebinding.
+- `GET /ui` — the console for the person running this Switchboard, at `http://127.0.0.1:9876/ui`. Tick sessions (or a whole client kind) and write one mail that each of them receives word for word, as kind `human` under `SWITCHBOARD_HUMAN_NAME`; mail to more than one session ends with the list of recipients. Replies sent to that name show on the same page. Each roster row says why it counts as online and can be unregistered after a confirmation page; a status left by a name nobody holds can be cleared. Sessions are told that `human` mail is the operator's explanation or request and not their user's approval, since any local program can post the form. The console's forms (`POST /ui/send`, `/ui/unregister`, `/ui/clear-status`, `/ui/inbox/read`) are accepted only with a loopback `Host` and an `Origin` equal to the console itself, so another site open in the same browser cannot post them.
 - `POST /external/send` — local non-MCP send endpoint for programs such as
   codex-bridge to notify Claude Code when a background job finishes. JSON body:
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`.
@@ -417,7 +419,7 @@ Without `cc_session_id`, registration still succeeds (Phase 1 fallback) but ever
 
 Sessions are generalized beyond Claude Code:
 
-- **`client_kind`** namespaces identities: `claude_code`, `codex`, `opencode`, `antigravity`, `external`.
+- **`client_kind`** namespaces identities: `claude_code`, `codex`, `opencode`, `antigravity`, `external`; `human` is the browser console's own row and cannot be registered.
   The unique-identity index is `(client_kind, client_session_id)`, so a Codex
   instance id can never collide with a Claude Code session id.
 - **Stable identity, not thread identity.** A peer's `client_session_id` is a

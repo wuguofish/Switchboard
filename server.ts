@@ -18,7 +18,7 @@ import {
   isInitializeRequest,
 } from '@modelcontextprotocol/sdk/types.js'
 import type { Database } from 'bun:sqlite'
-import { openDatabase, createSession, createClientSession, findSessionById, findSessionByAlias, findSessionByCcSessionId, findAnySessionByCcSessionId, findSessionByClientSessionId, findAnySessionByClientSessionId, registerClientSession, unregisterClientSession, updateLastActivity, updateLastSeen, updateOwnerSeen, releaseSessionIfGeneration, insertMessage, insertBroadcast, fetchUnreadForRecipient, markMessagesRead, ackMessagesForSession, listAllSessions, recallMessage, countUnreadBySessionId, OwnershipConflictError, setSessionStatus, clearSessionStatus, listSessionStatuses } from './db'
+import { openDatabase, createSession, createClientSession, findSessionById, findSessionByAlias, findSessionByCcSessionId, findAnySessionByCcSessionId, findSessionByClientSessionId, findAnySessionByClientSessionId, registerClientSession, unregisterClientSession, updateLastActivity, updateLastSeen, updateOwnerSeen, releaseSession, releaseSessionIfGeneration, insertMessage, insertBroadcast, fetchUnreadForRecipient, markMessagesRead, ackMessagesForSession, listAllSessions, recallMessage, countUnreadBySessionId, OwnershipConflictError, setSessionStatus, clearSessionStatus, listSessionStatuses } from './db'
 import { ConnectionRegistry, type PushCallback } from './connections'
 import { setAliasWithCollisionCheck, resolveTarget, UnknownTargetError } from './aliases'
 import { parsePeerTarget, relayToPeer, listPeerSessions, DEFAULT_PEER_RELAY_URL } from './peer-relay'
@@ -33,8 +33,13 @@ import { connectCodexAppServer, type CodexAppServer } from './codex-app-server'
 import { connectOpencodeService, opencodeTitleAsName, type OpencodeServer } from './opencode-server'
 import { defaultSessionsDir } from './inbox-socket'
 import type { BroadcastScope, ClientKind, MessageRow, SessionRow } from './types'
-import { isSessionOnline } from './online'
-import { handleRecentMailPage } from './ui-messages'
+import { isSessionOnline, onlineReason } from './online'
+import { handleRecentMailPage, hasLoopbackHost } from './ui-messages'
+import {
+  MESSAGE_MAX_LENGTH, consoleRedirect, draftRecipients, isOwnPagePost, listHumanInbox, markHumanInboxRead,
+  noticeFor, parseSendForm, renderConsolePage, renderUnregisterPage, uiPageResponse, withRecipientList,
+  type ConsoleSession, type ConsoleView, type SendDraft,
+} from './ui-console'
 
 export interface ServerHandle {
   stop(): Promise<void>
@@ -51,7 +56,11 @@ interface SessionEntry {
   peerLookupPort?: number
 }
 
-const CLIENT_KINDS: readonly ClientKind[] = ['claude_code', 'codex', 'opencode', 'antigravity', 'external']
+const CLIENT_KINDS: readonly ClientKind[] = ['claude_code', 'codex', 'opencode', 'antigravity', 'external', 'human']
+/** The kinds a client can hold a row as. `human` rows belong to the browser console alone. */
+const SESSION_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter((kind) => kind !== 'human')
+/** The name the person at the browser console sends under when SWITCHBOARD_HUMAN_NAME is unset. */
+const DEFAULT_HUMAN_NAME = 'human'
 const BROADCAST_SCOPES: readonly BroadcastScope[] = ['all', 'same_kind', 'same_cwd']
 /** Counted in code points, so one CJK character or emoji is one character. */
 const STATUS_MAX_CHARS = 200
@@ -95,13 +104,13 @@ const MIXED_META_IDENTITY =
   'tool call _meta cannot carry both OpenCode and Antigravity session fields'
 
 /** The kinds an MCP register call may name in arguments; OpenCode and Antigravity name their sessions in _meta instead. */
-const MCP_REGISTER_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter(
+const MCP_REGISTER_KINDS: readonly ClientKind[] = SESSION_KINDS.filter(
   (kind) => kind !== 'opencode' && kind !== 'antigravity',
 )
 /** The kinds HTTP /register serves: OpenCode and Antigravity sessions register over MCP via _meta only. */
 const HTTP_REGISTER_KINDS: readonly ClientKind[] = MCP_REGISTER_KINDS
 /** The kinds HTTP /poll serves: Antigravity's background watcher and hook poll here, while OpenCode is woken by its service. */
-const POLL_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter((kind) => kind !== 'opencode')
+const POLL_KINDS: readonly ClientKind[] = SESSION_KINDS.filter((kind) => kind !== 'opencode')
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }> }
 
@@ -206,7 +215,7 @@ function requireNonEmptyString(
 
 function requireClientKind(
   body: Record<string, unknown>,
-  accepted: readonly ClientKind[] = CLIENT_KINDS,
+  accepted: readonly ClientKind[] = SESSION_KINDS,
 ): ClientKind {
   const value = body.client_kind
   if (typeof value !== 'string' || !accepted.includes(value as ClientKind)) {
@@ -325,12 +334,15 @@ export async function startServer(opts: {
   opencodeServiceFile?: string
   /** Least time between two title lookups for one OpenCode session. Tests shorten it. */
   opencodeMirrorIntervalMs?: number
+  /** The name mail from the browser console is sent under. Defaults to SWITCHBOARD_HUMAN_NAME, then "human". */
+  humanName?: string
 }): Promise<ServerHandle> {
   const db: Database = openDatabase(opts.dbPath)
   const deliverContentOverSocket =
     opts.deliverContentOverSocket ?? (crossSessionInboundSetting() === 'accept')
   const sessionsDir = opts.sessionsDir ?? defaultSessionsDir()
   const peerRelayUrl = opts.peerRelayUrl ?? process.env.SWITCHBOARD_PEER_RELAY_URL ?? DEFAULT_PEER_RELAY_URL
+  const humanName = (opts.humanName ?? process.env.SWITCHBOARD_HUMAN_NAME ?? '').trim() || DEFAULT_HUMAN_NAME
   const codex: CodexAppServer | null = opts.codexWsUrl
     ? connectCodexAppServer(opts.codexWsUrl, {
         onThreadName: (threadId, name) => {
@@ -643,6 +655,27 @@ export async function startServer(opts: {
   }
 
   /**
+   * Tells each recipient that new mail from `sender` is waiting, by whichever
+   * path reaches it (long-poll waiter, MCP push, wake). Returns how many were
+   * reached or are online to find it.
+   */
+  async function notifyRecipients(sender: SessionRow, recipientIds: string[], isBroadcast: boolean): Promise<number> {
+    waiters.notifyMany(recipientIds)
+    let notified = 0
+    for (const id of recipientIds) {
+      const pushed = registry.pushNotification(id, {
+        sender_alias: sender.alias,
+        sender_id: sender.id,
+        is_broadcast: isBroadcast,
+      })
+      const recipient = findSessionById(db, id)
+      const woke = await wakeIfUnwatched(recipient)
+      if (woke || pushed || (recipient ? isSessionOnline(recipient, registry, waiters) : false)) notified++
+    }
+    return notified
+  }
+
+  /**
    * The codex counterpart of the socket wake: a Codex thread has no inbox
    * socket, so its mail goes in as a turn started through the app-server.
    * Mark mail read once Codex accepts it. Skip this wake when something
@@ -949,6 +982,132 @@ export async function startServer(opts: {
     } catch (e) {
       return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 })
     }
+  }
+
+  // --- Browser console (/ui) ---
+
+  /** The row console mail is sent under, created on first use. */
+  function humanSender(): SessionRow {
+    const existing = findSessionByAlias(db, humanName)
+    if (existing && existing.client_kind !== 'human') {
+      throw new RequestValidationError(
+        `名字「${humanName}」現在是一個 ${existing.client_kind} session 在用，操作台沒辦法用這個名字寄信。請它改名，或把 SWITCHBOARD_HUMAN_NAME 設成別的名字。`,
+      )
+    }
+    const id = existing?.id ?? createClientSession(db, { alias: humanName, client_kind: 'human', client_session_id: null })
+    updateLastActivity(db, id)
+    return findSessionById(db, id)!
+  }
+
+  /** Every row that still holds its place on the roster, online first. External senders and the human are not sessions. */
+  function consoleSessions(): ConsoleSession[] {
+    const statuses = new Map(listSessionStatuses(db).map((row) => [row.alias, row.status]))
+    return listAllSessions(db)
+      .filter((row) => row.released_at === null && row.client_kind !== 'external' && row.client_kind !== 'human')
+      .map((row) => ({
+        id: row.id,
+        alias: row.alias ?? row.id.slice(0, 8),
+        kind: row.client_kind,
+        online_reason: onlineReason(row, registry, waiters),
+        status: row.alias === null ? null : statuses.get(row.alias) ?? null,
+        last_activity: row.last_activity,
+      }))
+      .sort((a, b) =>
+        Number(a.online_reason === null) - Number(b.online_reason === null) || a.alias.localeCompare(b.alias))
+  }
+
+  function consoleView(extra: Pick<ConsoleView, 'notice' | 'draft'> = {}): ConsoleView {
+    const held = new Set(listAllSessions(db).filter((row) => row.released_at === null).map((row) => row.alias))
+    return {
+      human_name: humanName,
+      sessions: consoleSessions(),
+      offline_statuses: listSessionStatuses(db)
+        .filter((row) => !held.has(row.alias))
+        .map((row) => ({ alias: row.alias, status: row.status, updated_at: row.updated_at })),
+      inbox: listHumanInbox(db),
+      ...extra,
+    }
+  }
+
+  function refusedSend(draft: SendDraft, text: string): Response {
+    return uiPageResponse(renderConsolePage(consoleView({ notice: { ok: false, text }, draft })), 400)
+  }
+
+  async function handleConsoleSend(form: FormData): Promise<Response> {
+    const draft = parseSendForm(form)
+    const sessions = consoleSessions()
+    const known = new Set(sessions.map((session) => session.id))
+    const gone = draft.session_ids.filter((id) => !known.has(id)).length
+    if (gone > 0) return refusedSend(draft, `勾選的 session 有 ${gone} 個已經不在名冊上，信沒有寄。請看一下名冊再寄。`)
+    const recipients = draftRecipients(draft, sessions)
+    if (draft.message === '') return refusedSend(draft, '信的內容是空的，沒有寄。')
+    if (draft.message.length > MESSAGE_MAX_LENGTH) return refusedSend(draft, `信超過 ${MESSAGE_MAX_LENGTH} 個字，沒有寄。`)
+    if (recipients.length === 0) return refusedSend(draft, '沒有勾收件人，信沒有寄。')
+
+    let sender: SessionRow
+    try {
+      sender = humanSender()
+    } catch (error) {
+      if (error instanceof RequestValidationError) return refusedSend(draft, error.message)
+      throw error
+    }
+    const recipientIds = recipients.map((session) => session.id)
+    const toMany = recipients.length > 1
+    if (toMany) {
+      insertBroadcast(db, {
+        sender_id: sender.id,
+        recipient_ids: recipientIds,
+        content: withRecipientList(draft.message, recipients.map((session) => session.alias)),
+      })
+    } else {
+      insertMessage(db, { sender_id: sender.id, recipient_id: recipientIds[0]!, broadcast_id: null, content: draft.message })
+    }
+    await notifyRecipients(sender, recipientIds, toMany)
+    process.stderr.write(`switchboard: console mail from ${humanName} to ${recipients.map((session) => session.alias).join(', ')}\n`)
+    return consoleRedirect('sent', recipients.length)
+  }
+
+  /** Releases a roster row on the person's say-so, whatever keeps it online. */
+  function handleConsoleUnregister(form: FormData): Response {
+    const session = consoleSessions().find((candidate) => candidate.id === form.get('id'))
+    if (!session) return consoleRedirect('already-gone')
+    registry.unregister(session.id)
+    releaseSession(db, session.id)
+    process.stderr.write(`switchboard: ${session.alias} (${session.kind}) unregistered from the console\n`)
+    return consoleRedirect('unregistered')
+  }
+
+  /** Removes the status an alias left behind; an alias a session holds keeps its status. */
+  function handleConsoleClearStatus(form: FormData): Response {
+    const alias = form.get('alias')
+    if (typeof alias !== 'string' || alias === '') return consoleRedirect('status-cleared')
+    if (findSessionByAlias(db, alias)) return consoleRedirect('status-held')
+    clearSessionStatus(db, alias)
+    return consoleRedirect('status-cleared')
+  }
+
+  async function handleConsole(req: Request, url: URL): Promise<Response> {
+    if (!hasLoopbackHost(req)) return new Response('Forbidden', { status: 403 })
+    if (req.method === 'GET') {
+      if (url.pathname === '/ui') return uiPageResponse(renderConsolePage(consoleView({ notice: noticeFor(url) })))
+      if (url.pathname === '/ui/unregister') {
+        const session = consoleSessions().find((candidate) => candidate.id === url.searchParams.get('id'))
+        return session ? uiPageResponse(renderUnregisterPage(session)) : consoleRedirect('already-gone')
+      }
+      return new Response('Not Found', { status: 404 })
+    }
+    if (!isOwnPagePost(req)) return new Response('Forbidden', { status: 403 })
+    let form: FormData
+    try {
+      form = await req.formData()
+    } catch {
+      return new Response('Bad Request', { status: 400 })
+    }
+    if (url.pathname === '/ui/send') return handleConsoleSend(form)
+    if (url.pathname === '/ui/unregister') return handleConsoleUnregister(form)
+    if (url.pathname === '/ui/clear-status') return handleConsoleClearStatus(form)
+    if (url.pathname === '/ui/inbox/read') return consoleRedirect('inbox-read', markHumanInboxRead(db))
+    return new Response('Not Found', { status: 404 })
   }
 
   // Map: MCP session ID (from Mcp-Session-Id header) → session entry
@@ -1703,25 +1862,7 @@ export async function startServer(opts: {
           recipient_ids: recipients.map((recipient) => recipient.id),
           content: message,
         })
-        // Wake every long-poll waiter that just got a new message row.
-        waiters.notifyMany(recipient_ids)
-        let notified_count = 0
-        for (const id of recipient_ids) {
-          const pushed = registry.pushNotification(id, {
-            sender_alias: sender?.alias ?? null,
-            sender_id: callerId,
-            is_broadcast: true,
-          })
-          const recipient = findSessionById(db, id)
-          const woke = await wakeIfUnwatched(recipient)
-          if (
-            woke ||
-            pushed ||
-            (recipient ? isSessionOnline(recipient, registry, waiters) : false)
-          ) {
-            notified_count++
-          }
-        }
+        const notified_count = await notifyRecipients(sender, recipient_ids, true)
         return {
           content: [{
             type: 'text',
@@ -2253,6 +2394,9 @@ export async function startServer(opts: {
 
       if (url.pathname === '/ui/messages') {
         return handleRecentMailPage(req, db)
+      }
+      if (url.pathname === '/ui' || url.pathname.startsWith('/ui/')) {
+        return handleConsole(req, url)
       }
 
       if (url.pathname !== '/mcp') {
