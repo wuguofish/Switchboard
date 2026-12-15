@@ -282,7 +282,7 @@ function offlineSectionHtml(statuses: OfflineStatus[]): string {
 <form method="post" action="/ui/clear-status"><button type="submit" name="alias" value="${escapeHtml(status.alias)}">清掉</button></form>
 </div>`).join('\n')
   return `<h2 class="history">離線但留著狀態的名字</h2>
-<p class="hint">session 已經不在，只剩它最後寫的那句狀態。<br>不清的話，名字沒人用滿 7 天後自己消失。</p>
+<p class="hint">工作階段已下線，僅保留最後狀態；滿 7 天無人使用會自動清除。</p>
 <div class="sheet">
 ${rows}
 </div>`
