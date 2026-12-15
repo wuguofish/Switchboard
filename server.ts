@@ -70,6 +70,7 @@ const OPENCODE_KIND_IN_ARGUMENTS =
 
 /** How Antigravity identifies its MCP client and per-call conversation in tools/call _meta. */
 const ANTIGRAVITY_CLIENT_NAME = 'antigravity-client'
+const ANTIGRAVITY_META_PREFIX = 'antigravity.google/'
 const ANTIGRAVITY_CONVERSATION_META_KEY = 'antigravity.google/conversation_id'
 const ANTIGRAVITY_ROOT_META_KEY = 'antigravity.google/root_conversation_id'
 const ANTIGRAVITY_PARENT_META_KEY = 'antigravity.google/parent_conversation_id'
@@ -95,8 +96,10 @@ const MIXED_META_IDENTITY =
 const MCP_REGISTER_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter(
   (kind) => kind !== 'opencode' && kind !== 'antigravity',
 )
-/** The kinds HTTP /register and /poll serve: an OpenCode session registers over MCP and is woken through its background service. */
-const HTTP_PEER_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter((kind) => kind !== 'opencode')
+/** The kinds HTTP /register serves: OpenCode and Antigravity sessions register over MCP via _meta only. */
+const HTTP_REGISTER_KINDS: readonly ClientKind[] = MCP_REGISTER_KINDS
+/** The kinds HTTP /poll serves: Antigravity's background watcher and hook poll here, while OpenCode is woken by its service. */
+const POLL_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter((kind) => kind !== 'opencode')
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }> }
 
@@ -182,8 +185,8 @@ function requireJsonObject(body: unknown): Record<string, unknown> {
   return body as Record<string, unknown>
 }
 
-function requireHttpPeerKind(body: Record<string, unknown>): ClientKind {
-  return requireClientKind(body, HTTP_PEER_KINDS)
+function requireHttpRegisterKind(body: Record<string, unknown>): ClientKind {
+  return requireClientKind(body, HTTP_REGISTER_KINDS)
 }
 
 function requireNonEmptyString(
@@ -670,7 +673,7 @@ export async function startServer(opts: {
     try {
       const body = await parseJsonBody(req)
       const alias = requireNonEmptyString(body, 'alias')
-      const client_kind = requireHttpPeerKind(body)
+      const client_kind = requireHttpRegisterKind(body)
       const client_session_id = requireNonEmptyString(body, 'client_session_id')
       const cwd = requireNonEmptyString(body, 'cwd')
       const owner_token = optionalNonEmptyString(body, 'owner_token')
@@ -818,8 +821,9 @@ export async function startServer(opts: {
    * POST /messages/ack
    *
    * Explicit generation-guarded acknowledgement for two-phase delivery on
-   * active ownerless Antigravity rows. Marks only the listed unread message IDs
-   * addressed to this session as read inside one SQLite transaction.
+   * active Antigravity rows (which are always registered via MCP and ownerless).
+   * Marks only the listed unread message IDs addressed to this session as read
+   * inside one SQLite transaction.
    */
   async function handleMessageAck(req: Request): Promise<Response> {
     if (req.method !== 'POST') {
@@ -847,13 +851,6 @@ export async function startServer(opts: {
 
       if (result.status === 'not_found') {
         return Response.json({ error: 'session not found' }, { status: 404 })
-      }
-      if (result.status === 'owner_conflict') {
-        return Response.json({
-          code: 'owner_conflict',
-          error: '/messages/ack only serves ownerless antigravity sessions',
-          current_generation: result.currentGeneration,
-        }, { status: 409 })
       }
       if (result.status === 'generation_mismatch') {
         return Response.json({
@@ -1255,10 +1252,8 @@ export async function startServer(opts: {
         !Array.isArray(req.params._meta)
       ) ? (req.params._meta as Record<string, unknown>) : null
       const hasOpencodeMetaKey = metaObj !== null && metaObj[OPENCODE_SESSION_META_KEY] !== undefined
-      const hasAntigravityMetaKey = metaObj !== null && (
-        metaObj[ANTIGRAVITY_CONVERSATION_META_KEY] !== undefined ||
-        metaObj[ANTIGRAVITY_ROOT_META_KEY] !== undefined ||
-        metaObj[ANTIGRAVITY_PARENT_META_KEY] !== undefined
+      const hasAntigravityMetaKey = metaObj !== null && Object.keys(metaObj).some(
+        (key) => key.startsWith(ANTIGRAVITY_META_PREFIX) && metaObj[key] !== undefined,
       )
 
       if (hasOpencodeMetaKey && hasAntigravityMetaKey) {
@@ -1272,10 +1267,19 @@ export async function startServer(opts: {
       }
 
       if (carriesAntigravitySessions || hasAntigravityMetaKey) {
-        if (!carriesAntigravitySessions) autoBind()
+        if (!carriesAntigravitySessions) {
+          const ccId = peerCcSessionId()
+          if (currentSwitchboardId || (ccId !== null && findAnySessionByCcSessionId(db, ccId) !== null)) {
+            throw new Error(ANTIGRAVITY_IDENTITY_ON_BOUND_CONNECTION)
+          }
+          // Lock the protocol onto this transport before validating _meta, so a
+          // connection with an unrecognized initialize clientInfo that fails its
+          // first Antigravity call (e.g. a subagent) cannot fall back to unbound
+          // register() on a later call without _meta.
+          carriesAntigravitySessions = true
+        }
         if (currentSwitchboardId) throw new Error(ANTIGRAVITY_IDENTITY_ON_BOUND_CONNECTION)
         const conversationId = validateAntigravityTopLevelCall(metaObj, args)
-        carriesAntigravitySessions = true
         return callToolForMetaSession({
           kind: 'antigravity',
           sessionId: conversationId,
@@ -1351,9 +1355,9 @@ export async function startServer(opts: {
 
     /**
      * An Antigravity top-level conversation registers itself via _meta.
-     * An active ownerless row keeps its generation unchanged on re-register
-     * (updating its alias if a new role is given); a missing, released, or
-     * previously HTTP-owned row is created or re-acquired with a fresh generation.
+     * An active row keeps its generation unchanged on re-register (updating its
+     * alias if a new role is given); a missing or released row is created or
+     * revived with a fresh generation.
      */
     async function registerAntigravity(conversationId: string, args: Record<string, unknown>): Promise<ToolResult> {
       const rawRole = args.role
@@ -1363,7 +1367,7 @@ export async function startServer(opts: {
       const role = typeof rawRole === 'string' ? rawRole.trim() : null
       const existing = findSessionByClientSessionId(db, 'antigravity', conversationId)
       let rowId: string
-      if (existing && existing.owner_token === null) {
+      if (existing) {
         const targetAlias = role ?? existing.alias
         if (targetAlias === null) {
           throw new Error('role is required to register an antigravity session')
@@ -1373,12 +1377,11 @@ export async function startServer(opts: {
           setAliasWithCollisionCheck(db, rowId, role)
         }
       } else {
-        const alias = role ?? existing?.alias ?? null
-        if (alias === null) {
+        if (role === null) {
           throw new Error('role is required to register an antigravity session')
         }
         rowId = registerClientSession(db, {
-          alias,
+          alias: role,
           client_kind: 'antigravity',
           client_session_id: conversationId,
         }).id
@@ -1881,9 +1884,9 @@ export async function startServer(opts: {
       if (!canonicalKind) {
         return new Response('Missing client_kind', { status: 400 })
       }
-      if (!HTTP_PEER_KINDS.includes(canonicalKind as ClientKind)) {
+      if (!POLL_KINDS.includes(canonicalKind as ClientKind)) {
         return new Response(
-          `Invalid client_kind; expected one of: ${HTTP_PEER_KINDS.join(', ')}`,
+          `Invalid client_kind; expected one of: ${POLL_KINDS.join(', ')}`,
           { status: 400 },
         )
       }
@@ -1911,13 +1914,6 @@ export async function startServer(opts: {
       const session = findSessionByClientSessionId(db, 'antigravity', clientSessionId)
       if (!session || !session.alias) {
         return Response.json({ status: 'no-session' })
-      }
-      if (session.owner_token !== null) {
-        return Response.json({
-          code: 'owner_conflict',
-          error: 'deliver=1 only serves ownerless antigravity sessions',
-          current_generation: session.generation,
-        }, { status: 409 })
       }
       updateLastSeen(db, session.id)
       updateLastActivity(db, session.id)

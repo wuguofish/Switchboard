@@ -271,7 +271,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
   當下沒人持有的名字，例如某個不在線上的 session 的名字），種類顯示 `external`，沒有提醒。
   升級前已在信箱裡的信一律沒有提醒；沒有提醒也不能證明寄件人的身分。
 - `POST /register` — 給不持 MCP 連線的 peer（例如 codex-bridge 的 waker）用的 HTTP 註冊。JSON body：
-  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"antigravity"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
+  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<穩定的 instance id>", "cwd": "/絕對路徑" }`。
   以 `(client_kind, client_session_id)` 冪等 upsert；重複註冊會重新啟用該列並遞增 generation。回傳
   `{session_id, alias, generation}`；驗證錯誤回 400、alias 衝突回 409。
   選填 `owner_token` 啟用 ownership CAS：取得無主 identity 或接手 lease 已過期的
@@ -294,9 +294,9 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
   舊 generation 回 409。帶 `owner_token` 時，409 body 會標明 `code: "stale_generation"`
   或 `code: "owner_mismatch"`——client 收到這兩種要當「停止喚醒」處理，
   絕不能當成「端點不可用」降級。
-- `POST /messages/ack` — 給無 `owner_token` 的啟用中 Antigravity 列做兩段式投遞確認。JSON body：
+- `POST /messages/ack` — 給啟用中的 Antigravity 列做兩段式投遞確認。JSON body：
   `{ "client_kind": "antigravity", "client_session_id": ..., "generation": <int>, "message_ids": ["..."] }`。
-  在單一交易內只將收件人相符且列於 `message_ids` 的未讀訊息標為已讀、一併續租，回傳 `{acked_count}`；驗證錯誤回 400、查無或已釋放回 404、`stale_generation` 或 `owner_conflict` 回 409。
+  在單一交易內只將收件人相符且列於 `message_ids` 的未讀訊息標為已讀、一併續租，回傳 `{acked_count}`；驗證錯誤回 400、查無或已釋放回 404、`stale_generation` 回 409。
 - `GET /poll?client_kind=<kind>&client_session_id=<id>&timeout_s=<1..250>` —
   正式版 long-poll 等待新訊息，`<kind>` 是 `claude_code`、`codex`、`antigravity` 或 `external`；每次呼叫同時為呼叫者續租 lease（更新 `last_seen_at`）。
   舊格式 `?cc_session_id=<uuid>` 仍支援，等同 `client_kind=claude_code`。可選
@@ -307,7 +307,7 @@ OpenCode（2.x）的 session 是跟 Claude Code session 一樣的同伴，用同
   - `{status: "unread", count, alias, generation, message}` — Stop-hook shim 應 `exit 2`；`generation` 給 `/messages/read` 用
   - `{status: "timeout"}` — shim 重新撥接
   - `{status: "no-session"}` — alias 消失；shim `exit 0`
-  - 無 `owner_token` 的 `antigravity` 列另可加 `&deliver=1` 做零等待取信：續租但不標已讀，回傳 `{status: "unread" | "empty", generation, delivery}`（搭配 `POST /messages/ack` 確認）。
+  - `antigravity` 列另可加 `&deliver=1` 做零等待取信：續租但不標已讀，回傳 `{status: "unread" | "empty", generation, delivery}`（搭配 `POST /messages/ack` 確認）。
 - `GET /monitor?cc_session_id=<uuid>` — 為 Claude Code 的 `Monitor` tool 設計的長駐 chunked text stream，每行一個 event：
   - `hello <alias>` — 連上時的 baseline，inbox 空時才發
   - `inbox <json>` — 未讀訊息本身，`{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, sender_notice?}]}`；連上時有未讀就發、之後每有 `send` / `broadcast` 到就發，送出同時把那些列標成已讀

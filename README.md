@@ -298,7 +298,7 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   this version carries none, however it came in.
 - `POST /register` — HTTP registration for peers that hold no MCP connection
   (e.g. the codex-bridge waker). JSON body:
-  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"antigravity"|"external", "client_session_id": "<stable-instance-id>", "cwd": "/abs/path" }`.
+  `{ "alias": "...", "client_kind": "claude_code"|"codex"|"external", "client_session_id": "<stable-instance-id>", "cwd": "/abs/path" }`.
   Idempotent upsert keyed on `(client_kind, client_session_id)`; re-registering
   reactivates the row and bumps its generation. Returns
   `{session_id, alias, generation}`; 400 on validation errors, 409 on alias
@@ -328,12 +328,12 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   `code: "stale_generation"` or `code: "owner_mismatch"` — clients must treat
   these as "stop waking", never as "endpoint unavailable".
 - `POST /messages/ack` — explicit batch acknowledgement for two-phase Antigravity
-  hook delivery on active ownerless rows. JSON body:
+  hook delivery on active rows. JSON body:
   `{ "client_kind": "antigravity", "client_session_id": ..., "generation": <int>, "message_ids": ["..."] }`.
   Marks only unread rows addressed to that session whose IDs appear in `message_ids`
   as read in one transaction, renews the session lease, and returns `{acked_count}`.
   Returns 400 on invalid inputs, 404 when unknown/released, and 409 on
-  `stale_generation` or `owner_conflict`.
+  `stale_generation`.
 - `GET /poll?client_kind=<kind>&client_session_id=<id>&timeout_s=<1..250>` —
   canonical long-poll for unread mail; `<kind>` is `claude_code`, `codex`, `antigravity` or `external`. Every call also renews the caller's
   lease (`last_seen_at`). The legacy form `?cc_session_id=<uuid>` remains
@@ -345,7 +345,7 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   - `{status: "unread", count, alias, generation, message}` — Stop-hook shim exits 2; `generation` is what `/messages/read` needs
   - `{status: "timeout"}` — shim re-dials
   - `{status: "no-session"}` — alias is gone; shim exits 0
-  - For ownerless `antigravity` sessions, appending `&deliver=1` runs a zero-wait peek that renews the lease without marking mail read and returns `{status: "unread" | "empty", generation, delivery}` (paired with `POST /messages/ack`).
+  - For `antigravity` sessions, appending `&deliver=1` runs a zero-wait peek that renews the lease without marking mail read and returns `{status: "unread" | "empty", generation, delivery}` (paired with `POST /messages/ack`).
 - `GET /monitor?cc_session_id=<uuid>` — persistent chunked text stream for Claude Code's `Monitor` tool. One line per event:
   - `hello <alias>` — baseline, emitted once on connect when inbox is empty
   - `inbox <json>` — the unread messages themselves, `{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, sender_notice?}]}`, on connect if any are waiting and whenever a `send`/`broadcast` arrives; the rows are marked read as the line goes out

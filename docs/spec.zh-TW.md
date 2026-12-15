@@ -228,9 +228,9 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 
 | 代號 | 觸發時機 | 狀態碼／內容 |
 |---|---|---|
-| A | 請求內容不合格：不是 JSON、不是物件、必填欄位缺漏或空白、`client_kind` 不在五種之內（`/register` 另外不收 `opencode`；`/messages/ack` 只收 `antigravity`）、`generation` 不是正整數、`message_ids` 不是非空白字串陣列 | 400／`{error}`，訊息會寫出欄位名稱 |
+| A | 請求內容不合格：不是 JSON、不是物件、必填欄位缺漏或空白、`client_kind` 不在五種之內（`/register` 另外不收 `opencode`、`antigravity`；`/messages/ack` 只收 `antigravity`）、`generation` 不是正整數、`message_ids` 不是非空白字串陣列 | 400／`{error}`，訊息會寫出欄位名稱 |
 | B | 註冊時名字已被別的啟用中的列佔用 | 409／`{error: "alias already taken: <名字>"}` |
-| C | 註冊時現任擁有者的 lease 還有效；或對有 `owner_token` 的列呼叫 `deliver=1`、`/messages/ack` | 409／`{code: "owner_conflict", error, current_generation}` |
+| C | 註冊時現任擁有者的 lease 還有效 | 409／`{code: "owner_conflict", error, current_generation}` |
 | D | `generation` 與現值不符 | 409／`/messages/ack` 或有帶 `owner_token` 時為 `{code: "stale_generation", error, current_generation}`，其餘沒帶 token 時只有 `{error}` |
 | E | `owner_token` 與現值不符 | 409／`{code: "owner_mismatch", error, current_generation}` |
 | F | 找不到這組 identity 的啟用中的列 | 404／`{error: "session not found"}` |
@@ -259,7 +259,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 | MCP `register`，帶 `client_kind: "codex"` 與 `client_session_id`（thread 編號） | `codex` | 有 | Codex 的 thread 註冊自己；列不存在時 `role` 必填 |
 | MCP `register`，`_meta` 帶 OpenCode 的 session 編號（OpenCode 自己帶上，見 1-3） | `opencode` | 有 | OpenCode 的 session 註冊自己；名字見 1-4 |
 | MCP `register`，`_meta` 帶 Antigravity 的頂層對話編號（Antigravity 自己帶上，見 1-3） | `antigravity` | 有 | Antigravity 的頂層對話註冊自己；建立或重啟時 `role` 必填 |
-| HTTP `POST /register` | 呼叫的人指定，`opencode` 除外 | 有 | 給沒有 MCP 連線的同伴。OpenCode 的 session 只經 MCP 註冊，帶 `opencode` 回 400 |
+| HTTP `POST /register` | 呼叫的人指定，`opencode`、`antigravity` 除外 | 有 | 給沒有 MCP 連線的同伴。OpenCode 與 Antigravity 只經 MCP 註冊，帶這兩種回 400 |
 | `POST /external/send` 的 `from` 是沒見過的名字 | `external` | 沒有 | 只是一個寄件人名字，沒有人會讀它的信箱 |
 | 另一台機器寄來的信（由 line-gateway 呼叫 `/external/send`） | `external` | 沒有 | 名字是 `<peer>:<alias>` |
 
@@ -280,7 +280,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 - 請求沒帶 `alias` 的情況只出現在 MCP 入口，這時沿用列上原本的名字。
 - 請求沒帶 `cwd` 時不改動原本的值。
 - 已釋放的列重新註冊後沿用同一個 `id`，所以先前寄給它的未讀信還在。
-- 例外：OpenCode 與 Antigravity 的工作階段用 MCP `register` 時，啟用中（Antigravity 另要求沒有 `owner_token`）的列原樣回傳，`generation` 不變；不存在、已釋放或（Antigravity）原本有 `owner_token` 時才建立或重新啟用（`generation` 加 1）。
+- 例外：OpenCode 與 Antigravity 的工作階段用 MCP `register` 時，啟用中的列原樣回傳，`generation` 不變；不存在或已釋放時才建立或重新啟用（`generation` 加 1）。
 
 #### 1-3. MCP 連線與列的綁定
 
@@ -313,10 +313,10 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 
 **Antigravity：依呼叫認人，連線不綁定，只接受頂層對話。** Antigravity 在 `initialize` 送出 `clientInfo.name: "antigravity-client"`，並在每次 `tools/call` 的 `_meta` 帶上 `antigravity.google/conversation_id`、`antigravity.google/root_conversation_id`，子代理另帶 `antigravity.google/parent_conversation_id`（以上 `_meta` 欄位為 `agy cli-1.5.30` 實測行為，未列於官方公開文件）。處理規則：
 
-1. `initialize` 認出 `antigravity-client`（或同一條連線曾出現過 Antigravity `_meta`）時，從第一個 `tools/call` 起就要求上述兩個對話編號皆非空白且相等，且不得出現 `parent_conversation_id`；缺欄、不一致、子代理、同時混帶 OpenCode `_meta`、在已綁定或已屬 OpenCode 的連線上呼叫、或在工具參數傳入 `cc_session_id`／`client_kind`／`client_session_id` 時一律回工具錯誤，先於建列、自動綁定與續租。
-2. MCP `register` 參數帶 `client_kind: "antigravity"` 時一律回工具錯誤，禁止由其他連線以參數認領。
-3. 建立新列或重啟已釋放列時 `role` 必填；對啟用中且無 `owner_token` 的列再次呼叫 `register` 時保留現有 `generation`（有帶新 `role` 則改名）。
-4. `unregister` 以外的工具呼叫成功後，若該列仍啟用、無 `owner_token` 且 `generation` 未變，更新 `last_activity` 與 `last_seen_at`。連線關閉（`DELETE /mcp`）時不釋放任何列，也不登記 MCP 推播通知。
+1. `initialize` 認出 `antigravity-client`、或呼叫的 `_meta` 出現任何 `antigravity.google/` 命名空間的鍵時（該連線不屬於已綁定列或 OpenCode），立即將這條連線鎖定為 Antigravity 協定；從第一個 `tools/call` 起就要求上述兩個對話編號皆非空白且相等，且不得出現 `parent_conversation_id`；缺欄、不一致、子代理、同時混帶 OpenCode `_meta`、在已綁定或已屬 OpenCode 的連線上呼叫、或在工具參數傳入 `cc_session_id`／`client_kind`／`client_session_id` 時一律回工具錯誤，先於建列、自動綁定與續租。
+2. MCP `register` 參數與 HTTP `POST /register` 帶 `client_kind: "antigravity"` 時一律拒絕，禁止由其他連線或 HTTP 替任意對話編號建列。
+3. 建立新列或重啟已釋放列時 `role` 必填；對啟用中的列再次呼叫 `register` 時保留現有 `generation`（有帶新 `role` 則改名）。
+4. `unregister` 以外的工具呼叫成功後，若該列仍啟用且 `generation` 未變，更新 `last_activity` 與 `last_seen_at`。連線關閉（`DELETE /mcp`）時不釋放任何列，也不登記 MCP 推播通知。
 
 #### 1-4. Claude Code 的名字
 
@@ -504,7 +504,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 - 每次呼叫都更新 `last_activity`。`last_seen_at` 只在兩種情況更新：請求有帶 `owner_token`，或列上本來就沒有 `owner_token`。沒帶 token 的請求去等一個有擁有者的列時不會續 lease，避免替補的程式讓擁有者看起來還在線。
 - 等待結束後會重新檢查列還在不在、擁有權有沒有變，再決定回什麼。
-- **零等待取信模式（`deliver=1`）**：僅接受 `client_kind=antigravity`，且不得帶 `owner_token` 或 `generation`（其他 `deliver` 值、其他種類或附帶擁有者參數皆回 400 JSON）。找不到啟用中且有名字的列時回 `{status: "no-session"}`；列上有 `owner_token` 時回 **回應C**（409 `owner_conflict`）。通過時更新 `last_seen_at` 與 `last_activity`，**不等待也不標已讀**，直接回傳 `{status: "unread" | "empty", generation, delivery}`（有未讀信時 `delivery` 格式同 3-5 的 `InboxDelivery`，沒有時為 `null`）。本機任何能連上 `127.0.0.1` 且知道該 `conversationId` 的程式皆可讀取（與 `/monitor` 相同本機信任邊界）。
+- **零等待取信模式（`deliver=1`）**：僅接受 `client_kind=antigravity`，且不得帶 `owner_token` 或 `generation`（其他 `deliver` 值、其他種類或附帶擁有者參數皆回 400 JSON）。找不到啟用中且有名字的列時回 `{status: "no-session"}`。通過時更新 `last_seen_at` 與 `last_activity`，**不等待也不標已讀**，直接回傳 `{status: "unread" | "empty", generation, delivery}`（有未讀信時 `delivery` 格式同 3-5 的 `InboxDelivery`，沒有時為 `null`）。本機任何能連上 `127.0.0.1` 且知道該 `conversationId` 的程式皆可讀取（與 `/monitor` 相同本機信任邊界）。
 
 #### 3-5. `GET /monitor`
 
@@ -561,12 +561,12 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 |---|---|
 | MCP `read_messages` | 這條連線綁的那一列（或 `_meta` 指定的列） |
 | HTTP `POST /messages/read`，內容 `{client_kind, client_session_id, generation, owner_token?}` | identity 要對得到啟用中的列，`generation` 要相符；有帶 `owner_token` 時 token 也要相符 |
-| HTTP `POST /messages/ack`，內容 `{client_kind: "antigravity", client_session_id, generation, message_ids}` | 僅限種類為 `antigravity`、啟用中且無 `owner_token` 的列，`generation` 要相符；不接受 `owner_token` |
+| HTTP `POST /messages/ack`，內容 `{client_kind: "antigravity", client_session_id, generation, message_ids}` | 僅限種類為 `antigravity` 的啟用列，`generation` 要相符；不接受 `owner_token` |
 
 #### 4-2. 行為
 
 - `read_messages` 與 `/messages/read`：回傳目前所有未讀信，同時全部標成已讀。再呼叫一次只會拿到之後新到的信。
-- `/messages/ack`：不回傳信件內容。在單一資料庫交易內核對啟用中的無擁有者列與 `generation` 後，**只將 `recipient_id` 為該列、`id` 在 `message_ids` 內且 `read_at` 為空的訊息標成已讀**，同時更新 `last_activity` 與 `last_seen_at`，回傳 `{acked_count}`（實際新標記的筆數）。`message_ids` 為空陣列時更新 0 筆；重複確認同一批或夾帶不屬於該列的訊息編號不會改動其他信，取信後才寄到的新信維持未讀。
+- `/messages/ack`：不回傳信件內容。在單一資料庫交易內核對啟用列與 `generation` 後，**只將 `recipient_id` 為該列、`id` 在 `message_ids` 內且 `read_at` 為空的訊息標成已讀**（分塊執行，不受單句 SQL 參數上限影響），同時更新 `last_activity` 與 `last_seen_at`，回傳 `{acked_count}`（實際新標記的筆數）。`message_ids` 為空陣列時更新 0 筆；重複確認同一批或夾帶不屬於該列的訊息編號不會改動其他信，取信後才寄到的新信維持未讀。
 - 已經由 inbox socket 或 `/monitor` 交付的信在交付時就標成已讀，不會再出現在這裡。
 - 每封信的欄位：`id`、`sender_id`、`sender_alias`、`sender_kind`、`reply_to`、`content`、`created_at`（台北時間）、`is_broadcast`；經 `/external/send` 進來、`from` 填到已註冊同伴名字的信多一個 `sender_notice`（2-2）。
 - `sender_alias` 是讀信當下寄件人列上的名字。寄件人改過名時是新名字，已釋放時是 NULL。
@@ -574,7 +574,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 #### 4-3. 失敗處理
 
 - `/messages/read`：找不到列回 **回應F**；`generation` 不符回 **回應D**；token 不符回 **回應E**。用戶端收到這三種都應該停止，不要重試。
-- `/messages/ack`：參數格式不符、非 `antigravity` 或帶 `owner_token` 回 **回應A**（400）；找不到啟用列回 **回應F**（404）；列上有 `owner_token` 回 **回應C**（409 `owner_conflict`）；`generation` 不符回 **回應D**（409 `{code: "stale_generation", error, current_generation}`），用戶端收到 409 應丟棄舊快照重新取信，不得用新世代重送舊批確認。
+- `/messages/ack`：參數格式不符、非 `antigravity` 或帶 `owner_token` 回 **回應A**（400）；找不到啟用列回 **回應F**（404）；`generation` 不符回 **回應D**（409 `{code: "stale_generation", error, current_generation}`），用戶端收到 409 應丟棄舊快照重新取信，不得用新世代重送舊批確認。
 
 ### 5. 收回
 

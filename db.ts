@@ -484,14 +484,15 @@ export function markMessagesRead(db: Database, messageIds: string[]): void {
 export type AckMessagesResult =
   | { status: 'ok'; ackedCount: number }
   | { status: 'not_found' }
-  | { status: 'owner_conflict'; currentGeneration: number }
   | { status: 'generation_mismatch'; currentGeneration: number }
 
+const ACK_SQL_CHUNK_SIZE = 500
+
 /**
- * Acknowledge a specific batch of delivered messages for an active ownerless
- * session in a single transaction. Only unread rows addressed to that session
- * and listed in `message_ids` are marked read, so late mail stays unread,
- * foreign ids are ignored, and retries are idempotent.
+ * Acknowledge a specific batch of delivered messages for an active session in
+ * a single transaction. Only unread rows addressed to that session and listed
+ * in `message_ids` are marked read (chunked within SQLite's parameter limit),
+ * so late mail stays unread, foreign ids are ignored, and retries are idempotent.
  */
 export function ackMessagesForSession(
   db: Database,
@@ -509,9 +510,6 @@ export function ackMessagesForSession(
       input.client_session_id,
     )
     if (!session) return { status: 'not_found' }
-    if (session.owner_token !== null) {
-      return { status: 'owner_conflict', currentGeneration: session.generation }
-    }
     if (session.generation !== input.generation) {
       return { status: 'generation_mismatch', currentGeneration: session.generation }
     }
@@ -520,15 +518,18 @@ export function ackMessagesForSession(
     let ackedCount = 0
     if (uniqueIds.length > 0) {
       const now = nowUtc()
-      const placeholders = uniqueIds.map(() => '?').join(',')
-      const info = db.query(
-        `UPDATE messages
-         SET read_at = ?
-         WHERE recipient_id = ?
-           AND id IN (${placeholders})
-           AND read_at IS NULL`,
-      ).run(now, session.id, ...uniqueIds)
-      ackedCount = Number(info.changes)
+      for (let offset = 0; offset < uniqueIds.length; offset += ACK_SQL_CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(offset, offset + ACK_SQL_CHUNK_SIZE)
+        const placeholders = chunk.map(() => '?').join(',')
+        const info = db.query(
+          `UPDATE messages
+           SET read_at = ?
+           WHERE recipient_id = ?
+             AND id IN (${placeholders})
+             AND read_at IS NULL`,
+        ).run(now, session.id, ...chunk)
+        ackedCount += Number(info.changes)
+      }
     }
     updateLastActivity(db, session.id)
     updateLastSeen(db, session.id)

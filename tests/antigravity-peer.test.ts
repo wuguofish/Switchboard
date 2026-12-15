@@ -48,13 +48,22 @@ afterEach(async () => {
   rmSync(tempDir, { recursive: true, force: true })
 })
 
-type TestClient = Client & { close(): Promise<void> }
+type TestClient = Client & {
+  sessionId(): string | undefined
+  terminateAndClose(): Promise<void>
+  close(): Promise<void>
+}
 
 async function makeClient(name: string): Promise<TestClient> {
   const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`))
   const client = new Client({ name, version: '1.0.0' }, { capabilities: {} })
   await client.connect(transport)
   const origClose = client.close.bind(client)
+  ;(client as any).sessionId = () => transport.sessionId
+  ;(client as any).terminateAndClose = async () => {
+    await transport.terminateSession()
+    await origClose()
+  }
   ;(client as any).close = async () => {
     await transport.terminateSession?.().catch(() => {})
     await origClose()
@@ -213,6 +222,36 @@ test('missing root_conversation_id, mismatched root, subagent parent_conversatio
   await agy.close()
 })
 
+test('unknown handshake clientInfo locks onto Antigravity on any antigravity.google/* _meta key even when the first call fails validation', async () => {
+  // Case 1: first call carries subagent _meta (fails validation), second call carries no _meta at all.
+  const unknownSub = await makeClient('future-agy-name')
+  await expect(
+    callAsAgy(unknownSub, 'conv-sub', 'register', { role: 'sub-try' }, subagentMeta('conv-sub', 'conv-root')),
+  ).rejects.toThrow(/subagent/)
+
+  await expect(unknownSub.callTool({ name: 'register', arguments: { role: 'fallback-row' } }))
+    .rejects.toThrow(CONV_META)
+
+  // Case 2: first call carries only antigravity.google/artifacts_dir (namespace match, missing conversation_id).
+  const unknownNamespace = await makeClient('future-agy-name-2')
+  await expect(unknownNamespace.callTool({
+    name: 'register',
+    arguments: { role: 'ns-try' },
+    _meta: { 'antigravity.google/artifacts_dir': '/tmp/brain/conv-1' },
+  })).rejects.toThrow(CONV_META)
+
+  await expect(unknownNamespace.callTool({ name: 'register', arguments: { role: 'fallback-row-2' } }))
+    .rejects.toThrow(CONV_META)
+
+  const db = new Database(dbPath, { readonly: true })
+  const count = db.query<{ c: number }, []>(`SELECT COUNT(*) as c FROM sessions`).get()!.c
+  db.close()
+  expect(count).toBe(0)
+
+  await unknownSub.close()
+  await unknownNamespace.close()
+})
+
 test('two top-level conversations and a subagent interleave on one MCP connection; closing the connection keeps both rows', async () => {
   const agy = await makeClient('antigravity-client')
   const claude = await claudePeer('ayu')
@@ -246,8 +285,17 @@ test('two top-level conversations and a subagent interleave on one MCP connectio
   await call(claude, 'send', { to: 'xiaoyu-a', message: 'reply to A' })
   await call(claude, 'send', { to: 'xiaoyu-b', message: 'reply to B' })
 
-  // Closing the MCP connection (DELETE /mcp) must NOT release either top-level conversation.
-  await agy.close()
+  // Closing the MCP connection (DELETE /mcp) must genuinely destroy the MCP session
+  // while leaving both top-level conversation rows active.
+  const closedMcpSessionId = agy.sessionId()
+  expect(closedMcpSessionId).toEqual(expect.any(String))
+  await agy.terminateAndClose()
+
+  const probeClosed = await fetch(`${BASE}/mcp`, {
+    method: 'GET',
+    headers: { 'mcp-session-id': closedMcpSessionId! },
+  })
+  expect(probeClosed.status).toBe(404)
 
   const onlineAliases = (await call(claude, 'list_sessions')).map((s: any) => s.alias)
   expect(onlineAliases).toContain('xiaoyu-a')
@@ -502,7 +550,19 @@ test('two-phase delivery peeks without marking read, renews lease, and acks only
   await claude.close()
 })
 
-test('deliver=1 and /messages/ack enforce antigravity-only, ownerless-only, and strict parameter validation', async () => {
+test('HTTP /register refuses antigravity, while deliver=1 and /messages/ack enforce antigravity-only, strict validation, and large ID batches', async () => {
+  // HTTP POST /register does not serve antigravity (MCP _meta is the only registration path)
+  const httpReg = await postJson('/register', {
+    alias: 'http-agy',
+    client_kind: 'antigravity',
+    client_session_id: 'conv-http',
+    cwd: '/workspace',
+  })
+  expect(httpReg.status).toBe(400)
+  expect(await httpReg.json()).toEqual({
+    error: 'client_kind must be one of: claude_code, codex, external',
+  })
+
   // Unknown session -> no-session on deliver=1, 404 on /messages/ack
   const noSession = await fetch(`${BASE}/poll?client_kind=antigravity&client_session_id=missing&deliver=1`)
   expect(noSession.status).toBe(200)
@@ -523,28 +583,22 @@ test('deliver=1 and /messages/ack enforce antigravity-only, ownerless-only, and 
   expect((await fetch(`${BASE}/poll?cc_session_id=x&deliver=1`)).status).toBe(400)
   expect((await fetch(`${BASE}/poll?client_kind=antigravity&client_session_id=x&deliver=1&owner_token=t&generation=1`)).status).toBe(400)
 
-  // Owned antigravity row created over HTTP POST /register is refused by both deliver=1 and /messages/ack (409 owner_conflict)
-  const ownedReg = await postJson('/register', {
-    alias: 'owned-agy',
+  // Large message_ids list (>1000 items) is chunked cleanly within a single transaction
+  const agy = await makeClient('antigravity-client')
+  const claude = await claudePeer('ayu')
+  await asAgy(agy, 'conv-chunk', 'register', { role: 'xiaoyu-chunk' })
+  const realId = (await call(claude, 'send', { to: 'xiaoyu-chunk', message: 'needle' })).message_id
+  const paddedIds = Array.from({ length: 1200 }, (_, i) => `nonexistent-id-${i}`).concat(realId)
+  const chunkAck = await postJson('/messages/ack', {
     client_kind: 'antigravity',
-    client_session_id: 'conv-owned',
-    cwd: '/workspace',
-    owner_token: 'secret-owner',
-  })
-  expect(ownedReg.status).toBe(200)
-
-  const deliverOwned = await fetch(`${BASE}/poll?client_kind=antigravity&client_session_id=conv-owned&deliver=1`)
-  expect(deliverOwned.status).toBe(409)
-  expect(await deliverOwned.json()).toMatchObject({ code: 'owner_conflict', current_generation: 1 })
-
-  const ackOwned = await postJson('/messages/ack', {
-    client_kind: 'antigravity',
-    client_session_id: 'conv-owned',
+    client_session_id: 'conv-chunk',
     generation: 1,
-    message_ids: [],
+    message_ids: paddedIds,
   })
-  expect(ackOwned.status).toBe(409)
-  expect(await ackOwned.json()).toMatchObject({ code: 'owner_conflict', current_generation: 1 })
+  expect(chunkAck.status).toBe(200)
+  expect(await chunkAck.json()).toEqual({ acked_count: 1 })
+  await agy.close()
+  await claude.close()
 
   // Validation errors on /messages/ack -> 400, non-POST -> 405
   expect((await fetch(`${BASE}/messages/ack`)).status).toBe(405)
