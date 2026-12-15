@@ -57,8 +57,11 @@ button { background: var(--accent); color: var(--paper); font-weight: 700; paddi
 button:hover { filter: brightness(1.12); }
 button.danger { background: var(--signal); }
 .choice { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
-a.quiet { padding: .65rem 1.25rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--paper); color: var(--ink); font-weight: 700; text-decoration: none; }
-a.quiet:hover { border-color: var(--muted); }
+a.quiet, a.solid { padding: .65rem 1.25rem; border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); border-radius: .5rem; background: var(--paper); color: var(--accent); font-size: 1rem; font-weight: 700; text-decoration: none; }
+a.quiet:hover { background: var(--wash); }
+a.solid { background: var(--accent); border-color: var(--accent); color: var(--paper); }
+a.solid:hover { filter: brightness(1.12); }
+.heading + article { margin-top: 0; }
 input { width: 1.12rem; height: 1.12rem; margin: 0; accent-color: var(--accent); flex: none; }
 .sheet, article, dl, .notice { border: 1px solid var(--line); background: var(--paper); box-shadow: var(--shadow); border-radius: .85rem; }
 .desk { counter-reset: picked; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 2rem; align-items: start; }

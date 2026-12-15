@@ -290,9 +290,9 @@ ${inbox.length === 0 ? '<p>目前沒有信。</p>' : `<div class="inbox-list">\n
 
 export function renderMailPage(mail: HumanMail, canReply: boolean): string {
   const reply = canReply
-    ? `<p><a href="/ui?to=${encodeURIComponent(mail.sender_id)}">回信給 ${mail.sender_alias === null ? '它' : escapeHtml(mail.sender_alias)}</a></p>`
+    ? `<p class="choice"><a class="solid" href="/ui?to=${encodeURIComponent(mail.sender_id)}">回信給 ${mail.sender_alias === null ? '它' : escapeHtml(mail.sender_alias)}</a></p>`
     : '<p class="hint">寄件人已經不在名冊上，沒辦法從操作台回信。</p>'
-  return page('Switchboard 收件匣', `<h1>收件匣</h1>
+  return page('Switchboard 收件匣', `<div class="heading"><h1>閱讀信件</h1><a class="quiet" href="/ui/inbox">← 回收件匣</a></div>
 <article>
 <header class="mail-head">${mailHeadHtml(mail, false)}</header>
 <div class="md">${renderMailMarkdown(mail.content)}</div>
