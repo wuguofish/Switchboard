@@ -90,4 +90,22 @@ describe('renderMailMarkdown', () => {
     expect(html).not.toContain('title=')
     expect(leftoverMarkup(html)).toEqual([])
   })
+
+  test('an apostrophe in an address does not cut it short', () => {
+    const html = renderMailMarkdown("[wiki](https://en.example/wiki/Rock_'n'_roll) [x](https://github.com'@evil.example/a)")
+    expect(html).toContain('<a href="https://en.example/wiki/Rock_&#39;n&#39;_roll" target="_blank"')
+    expect(html).toContain('>x</a><span class="host">（evil.example）</span>')
+    expect(leftoverMarkup(html)).toEqual([])
+  })
+
+  test('only addresses written with http or https turn into links by themselves', () => {
+    const html = renderMailMarkdown('www.b.example user@c.example https://d.example/x')
+    expect(html.match(/<a\b/g)).toHaveLength(1)
+    expect(html).toContain('>https://d.example/x</a>')
+  })
+
+  test('an address with a user part always says where it leads, even as its own text', () => {
+    const html = renderMailMarkdown('[https://github.com@evil.example/login](https://github.com@evil.example/login)')
+    expect(html).toContain('>https://github.com@evil.example/login</a><span class="host">（evil.example）</span>')
+  })
 })

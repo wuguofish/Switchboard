@@ -16,7 +16,7 @@ export function renderMailMarkdown(content: string): string {
   // off every tag below is one it produced. Links and images are rebuilt
   // from the one attribute each needs, so nothing else the parser may put
   // on them reaches the page.
-  const html = Bun.markdown.html(content, { noHtmlBlocks: true, noHtmlSpans: true, autolinks: true })
+  const html = Bun.markdown.html(content, { noHtmlBlocks: true, noHtmlSpans: true, autolinks: { url: true } })
   let out = ''
   let copiedUpTo = 0
   /** The link being written: where its text starts in `out`, and where it leads (null when it leads nowhere). */
@@ -50,8 +50,10 @@ function attribute(tag: string, name: string): string {
 }
 
 function unescapeHtml(escaped: string): string {
-  return escaped.replace(/&(amp|lt|gt|quot|#39);/g, (_entity, name: string) =>
-    ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[name]!)
+  return escaped.replace(/&(?:(amp|lt|gt|quot)|#x([0-9a-f]+)|#(\d+));/gi, (_entity, name?: string, hex?: string, decimal?: string) =>
+    name
+      ? ({ amp: '&', lt: '<', gt: '>', quot: '"' })[name.toLowerCase()]!
+      : String.fromCodePoint(hex ? Number.parseInt(hex, 16) : Number(decimal)))
 }
 
 /** The http or https address an escaped attribute value holds, or null for anything else. */
@@ -70,6 +72,8 @@ function linkTag(target: URL): string {
 
 /** True when the link's text is the address itself, so the reader already sees where it leads. */
 function showsItsOwnAddress(escapedText: string, target: URL): boolean {
+  // An address with a user part reads as the site before the @ and leads to the one after it.
+  if (target.username || target.password) return false
   const text = unescapeHtml(escapedText.replace(/<[^>]*>/g, '')).trim()
   return text === target.href || `${text}/` === target.href
 }
