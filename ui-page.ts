@@ -1,0 +1,32 @@
+import { escapeHtml } from './html'
+import { MAIL_MARKDOWN_STYLE } from './mail-markdown'
+import { style } from './ui-style'
+
+const sections = {
+  console: ['/ui', '操作台'],
+  inbox: ['/ui/inbox', '收件匣'],
+  messages: ['/ui/messages', '最新的信'],
+}
+
+export function page(title: string, body: string, active: keyof typeof sections, unread = 0): string {
+  const links = Object.entries(sections).map(([key, [path, label]]) => {
+    const count = key === 'inbox' && unread > 0 ? `（${unread} 封未讀）` : ''
+    return `<a href="${path}"${key === active ? ' aria-current="page"' : ''}>${label}${count}</a>`
+  })
+  return `<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>${MAIL_MARKDOWN_STYLE}${style}</style>
+</head>
+<body>
+<header class="mast"><div class="wrap">
+<a class="logo" href="/ui"><i aria-hidden="true"></i>Switchboard</a>
+<nav>${links.join('')}</nav>
+</div></header>
+<main class="wrap ${active}">${body}</main>
+</body>
+</html>`
+}

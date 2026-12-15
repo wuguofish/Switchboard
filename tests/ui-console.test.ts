@@ -41,7 +41,7 @@ describe('console form and page', () => {
   test('no kind is ticked unless the person ticks it', () => {
     const html = renderConsolePage({ human_name: 'human', sessions: [session({})], offline_statuses: [], unread_count: 0 })
     expect(html).toContain('name="kind" value="claude_code">')
-    expect(html).not.toContain('checked')
+    expect(html).not.toMatch(/<input\b[^>]*\bchecked\b/i)
   })
 
   test('mail to several sessions names them after the untouched message; mail to one is left alone', () => {
