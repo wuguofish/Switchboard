@@ -1,7 +1,7 @@
 // All shared types for switchboard. No runtime code here.
 
 export type SessionId = string  // UUID
-export type ClientKind = 'claude_code' | 'codex' | 'opencode' | 'antigravity' | 'external'
+export type ClientKind = 'claude_code' | 'codex' | 'opencode' | 'antigravity' | 'external' | 'human'
 export type BroadcastScope = 'all' | 'same_kind' | 'same_cwd'
 
 export interface SessionRow {

@@ -86,6 +86,7 @@ powershell -File start-daemon.ps1
 | `SWITCHBOARD_PEER_RELAY_URL` | `http://127.0.0.1:3456` | 幫 `<peer>:<alias>` 跨機送信的本機 line-gateway |
 | `SWITCHBOARD_CODEX_WS_URL` | 未設 | Codex app-server 的 WebSocket 位址（例如 `ws://127.0.0.1:45888`）。有設才會主動叫醒 Codex 同伴 |
 | `SWITCHBOARD_OPENCODE_SERVICE_FILE` | 未設 | OpenCode 2.x 背景服務的 `service.json` 路徑（通常是 `~/.local/state/opencode/service.json`）。有設才會主動叫醒 OpenCode 同伴，名字也才會跟著 session 標題；網址與密碼每次用到才讀 |
+| `SWITCHBOARD_HUMAN_NAME` | `human` | 瀏覽器操作台（`/ui`）寄信用的名字；session 用 `send` 回信給這個名字 |
 
 ### 掛成服務執行（建議）
 
@@ -266,6 +267,7 @@ Antigravity CLI（`agy`）的頂層對話同樣使用同一套 MCP 工具並保�
 - `POST /mcp`、`GET /mcp`、`DELETE /mcp` — MCP Streamable HTTP 傳輸
 - `GET /sessions` — 本機目前在線的 session（`alias`、`client_kind`、時間、`status`）；本機 line-gateway 靠它回答對方機器「誰在線」。
 - `GET /ui/messages` — 給管理這台 Switchboard 的人看的網頁：資料庫裡最新 30 筆信，新的在上面，列出寄件人、收件人和已讀狀態（一次廣播算一筆）。在同一台機器的瀏覽器開 `http://127.0.0.1:9876/ui/messages`。看這一頁不會把信標成已讀。頁面沒有任何 script，顯示的內容全部跳脫過，而且只回應 `Host` 是 loopback 位址的請求，別的網站沒辦法靠 DNS rebinding 讀到它。
+- `GET /ui` — 給管理這台 Switchboard 的人用的操作台，網址 `http://127.0.0.1:9876/ui`。勾選 session（或整個種類）寫一封信，每個收件人收到的是一字不差的同一段話，種類是 `human`、寄件人是 `SWITCHBOARD_HUMAN_NAME`；寄給超過一個 session 時信尾附上收件人名單。session 回給這個名字的信顯示在同一頁。名冊每一列寫出它為什麼算在線，可以註銷（先經過一頁確認）；沒有人持有的名字留下的狀態可以清掉。給各 session 的說明寫明 `human` 的信是管理者的說明或需求，不是它自己使用者的同意，因為本機任何程式都送得出這張表單。操作台的表單（`POST /ui/send`、`/ui/unregister`、`/ui/clear-status`、`/ui/inbox/read`）只接受 `Host` 是 loopback、而且 `Origin` 就是操作台自己的請求，同一個瀏覽器裡開著的其他網站送不進來。
 - `POST /external/send` — 給本機非 MCP 程序投遞訊息用，例如
   codex-bridge 在背景 job 完成後通知 Claude Code。JSON body：
   `{ "to": "<alias-or-session-id>", "message": "...", "from": "codex" }`
@@ -373,7 +375,7 @@ Claude Code 2.1.271 拿掉了 Monitor 的無逾時 `persistent` 選項——每�
 
 session 已一般化，不再是 Claude Code 專屬：
 
-- **`client_kind` 命名空間**：`claude_code`、`codex`、`opencode`、`antigravity`、`external`。identity 唯一索引為
+- **`client_kind` 命名空間**：`claude_code`、`codex`、`opencode`、`antigravity`、`external`；`human` 是瀏覽器操作台自己的列，不能註冊。identity 唯一索引為
   `(client_kind, client_session_id)`，Codex 的 instance id 永遠不會跟 Claude Code 的 session id 撞衫。
 - **穩定 identity，不是 thread identity**。peer 的 `client_session_id` 是持久的 instance UUID
   （Codex waker 存在 `~/.codex/waker-instance-id`）；對話 thread id 屬 client 端狀態，絕不進資料庫。

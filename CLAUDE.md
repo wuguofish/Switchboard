@@ -30,6 +30,7 @@ Linux 是 systemd user service（`switchboard.service.example`），`systemctl -
 - `SWITCHBOARD_PEER_RELAY_URL` — 預設 `http://127.0.0.1:3456`，本機 line-gateway；`send` 的目標寫 `<peer>:<alias>` 且本機查無此人時，交給它跨機轉送（`peer-relay.ts`）
 - `SWITCHBOARD_CODEX_WS_URL` — 預設未設，Codex app-server 的 WebSocket 位址；有設才會叫醒 Codex 同伴（`codex-app-server.ts`）
 - `SWITCHBOARD_OPENCODE_SERVICE_FILE` — 預設未設，OpenCode 2.x 背景服務的 `service.json` 路徑（通常 `~/.local/state/opencode/service.json`）；有設才會叫醒 OpenCode 同伴、名字跟著 session 標題，網址與密碼每次用到才讀（`opencode-server.ts`）
+- `SWITCHBOARD_HUMAN_NAME` — 預設 `human`，瀏覽器操作台（`/ui`）寄信用的名字（`ui-console.ts`）
 
 ## 架構要點
 

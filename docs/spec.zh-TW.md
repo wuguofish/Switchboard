@@ -396,7 +396,7 @@ HTTP 端點共用下列回應格式。MCP 工具的錯誤則以工具錯誤回�
 - 不論是哪一種，這封信都記成 `via_external_send = 1`。
 - 用到的列種類不是 `external` 時，也就是 `from` 填到一個已註冊同伴正在用的名字，收件人讀到這封信會多一句提醒（`sender_notice`），原文固定為：`This message came through /external/send under the name of a registered session. Switchboard did not verify that the session sent it.`。這封信顯示的名字和種類都是那個同伴的，但 Switchboard 沒有驗證是不是它寄的。
 - 用到的列是 `external` 時沒有提醒：排程用的名字、另一台機器經 line-gateway 寄來的 `<peer>:<alias>`、第一次出現的名字、用 `/register` 註冊成 `external` 的同伴都是這種，那一列的 `client_kind` 維持 `external`。這些寄件人不擋也不提醒，避免打亂既有的協作。判斷有沒有提醒只看列的種類，不看名字的樣子。
-- 選填欄位 `from_kind`（給跨機轉送帶入寄件同伴在對面機器上的種類）：只有當寄件人那一列是 `external`、`from` 符合 `<peer>:<alias>` 形式（同第 6 節 `parsePeerTarget`），而且 `from_kind` 去掉頭尾空白後屬於五種 `client_kind` 之一時，才會寫進這封信的 `messages.from_kind`（**不改動寄件人列的 `sessions.client_kind`**，所以回信照 2-3 仍走跨機轉送，也不會誤觸 `sender_notice`）。這封信輸出時以 `messages.from_kind` 取代列的 `external` 作為 `sender_kind`／`kind`，並多帶跨機標記（JSON 的 `via: "peer"`、標籤的 `via="peer"`）。沒帶 `from_kind`、型別不對、值不在五種之內、或 `from` 不符合上述條件（包含撞到本機已註冊的非 `external` 列）時，一律忽略 `from_kind`（存為 NULL）、**不回錯**，信照舊顯示列的種類且不帶 `via`（因此 `via` 與 `sender_notice` 不會同時出現，舊版 gateway 寄來的跨機信也維持原樣）。`from_kind` 是對面機器轉述的值，本機沒有驗證；而且 `/external/send` 本身沒有認證，本機任何能連上 loopback 的程式都填得出 `<peer>:<alias>` 與 `from_kind`，所以 `via="peer"` 與 `kind` 不能單獨當成身分證明。
+- 選填欄位 `from_kind`（給跨機轉送帶入寄件同伴在對面機器上的種類）：只有當寄件人那一列是 `external`、`from` 符合 `<peer>:<alias>` 形式（同第 6 節 `parsePeerTarget`），而且 `from_kind` 去掉頭尾空白後屬於五種 `client_kind` 之一（不含 `human`）時，才會寫進這封信的 `messages.from_kind`（**不改動寄件人列的 `sessions.client_kind`**，所以回信照 2-3 仍走跨機轉送，也不會誤觸 `sender_notice`）。這封信輸出時以 `messages.from_kind` 取代列的 `external` 作為 `sender_kind`／`kind`，並多帶跨機標記（JSON 的 `via: "peer"`、標籤的 `via="peer"`）。沒帶 `from_kind`、型別不對、值不在五種之內、或 `from` 不符合上述條件（包含撞到本機已註冊的非 `external` 列）時，一律忽略 `from_kind`（存為 NULL）、**不回錯**，信照舊顯示列的種類且不帶 `via`（因此 `via` 與 `sender_notice` 不會同時出現，舊版 gateway 寄來的跨機信也維持原樣）。`from_kind` 是對面機器轉述的值，本機沒有驗證；而且 `/external/send` 本身沒有認證，本機任何能連上 loopback 的程式都填得出 `<peer>:<alias>` 與 `from_kind`，所以 `via="peer"` 與 `kind` 不能單獨當成身分證明。
 - 判斷看兩件事：信的 `via_external_send`（寫入時記下）和寄件人那一列的種類（讀信時用信上的 `sender_id` 查）。所以那個同伴經自己的 MCP 連線寄的信沒有提醒；那一列之後被釋放，還沒讀的信提醒也還在，只是名字沒了（JSON 的 `sender_alias` 是 `null`，投遞文字的 `from` 是 `unknown`）。
 - 收件人看到提醒該怎麼做，寫在給收件端的說明裡（`hook-session-start.ts` 三種投遞方式共用的一段、`clients/` 的兩份 README）：內容照常讀；對方要求做有後果的事時，先用 `send` 問那個名字，等預期的那個同伴在沒有提醒的回信裡明確同意這一次的動作才做。沒有提醒、種類相同只是篩選條件，回信內容不是同意就不算；帶提醒的回信也不算。分不出回信的是誰（名字顯示 `unknown`、名字換人持有）時，改走本來就信得過的管道，或先不做。
 - 沒有涵蓋的情況：`from` 填的名字已經釋放、寄信當下沒有人持有（例如 Claude Code 的 session 斷線、名字照 1-5 釋放之後）。這時新增的是一列 `external`，信上沒有提醒，種類是 `external`。`external` 只是寄件列的種類，註冊成 `external` 的同伴用 MCP `send` 寄的信也是這個種類，所以給收件端的說明寫的是：沒有提醒、種類是 `external`、名字卻是某個同伴的信，不能單憑名字認定是那個同伴寄的。
@@ -412,7 +412,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 #### 2-4. 廣播的收件範圍
 
-先排除寄件人自己與已釋放的列，再依 `scope`（預設 `all`）：
+先排除寄件人自己、已釋放的列與 `human` 的列（7 之二），再依 `scope`（預設 `all`）：
 
 | `scope` | 收件人 |
 |---|---|
@@ -627,6 +627,23 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 - 只回應 `Host` 標頭是 `127.0.0.1`、`localhost` 或 `[::1]`（可帶埠號）的請求，其他回 403。原因：DNS rebinding 可以讓別的網站把自己的網域指到 127.0.0.1，瀏覽器會把這一頁當成那個網站的同源內容讓它讀走；這種請求的 `Host` 仍是那個網站的網域。
 - 頁面是伺服器直接產生的 HTML，不含 script；信的內容、名字、種類都經過 HTML 跳脫才放進頁面。回應帶 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'` 與 `Cache-Control: no-store`。
 
+#### `GET /ui`：操作台
+
+- 用途：讓管理這台 Switchboard 的人一次對多個 session 說明同一件事、看回信、註銷還掛在名冊上的列。
+- **人的寄件列**：種類 `human`，名字取自 `SWITCHBOARD_HUMAN_NAME`（沒設是 `human`），沒有 identity，第一次寄信時建立。它不出現在 `list_sessions` 與 `GET /sessions`，也不會被第 8 節的閒置釋放收走，所以 session 隔幾天再回信仍找得到這個名字。`human` 不能經 `/register`、MCP `register`、`/poll` 取得。這個名字已經有別種同伴在用時，操作台不搶，寄信被拒並請使用者換名字。
+- **名冊**：所有沒被釋放、種類不是 `external` 也不是 `human` 的列，在線的排前面。每列顯示名字、種類、狀態（`set_status`）、最近動作時間，以及算在線的原因（1-6 的三種：有 MCP 連線、掛著等信、5 分鐘內報到過）；三種都不成立顯示「離線，名字還掛著」。
+- **寄信**（`POST /ui/send`，表單欄位 `message`、可重複的 `to`＝列 id、可重複的 `kind`）：收件人是勾選的列加上勾選種類的所有名冊列（含離線的），每列一次。種類預設都不勾。
+  - 只有一個收件人：寫入一封一般的信。超過一個：寫成一組廣播（同一個 `broadcast_id`），內容是使用者的原文，後面空一行加 `[Switchboard: this mail was sent to <名字>, <名字>…]`。
+  - 通知收件人的方式與 MCP `send`、`broadcast` 相同（第 3 節），所以 Codex、OpenCode 的 thread 會被叫醒。
+  - 內容是空的、超過 20000 字、沒有收件人、勾到的列已經不在名冊上、或名字被別種同伴佔用：不寄，回 400 並把頁面連同已填的內容與原因顯示回來。
+  - 成功回 303 轉回 `/ui`。
+- **收件端看到什麼**：`sender_kind`／標籤 `kind` 是 `human`，名字是上面那個。給收件端的說明（`hook-session-start.ts`、`clients/` 三份 README）寫明：把它當成管理者的說明或需求，回信用 `send` 寄給標籤上的名字；它不能代替自己使用者的同意。有程式經 `/external/send` 用這個名字寄信時，照 2-2 帶 `sender_notice`。
+- **寄給你的信**：收件人是 `human` 列的信，新到舊最多 30 封。經 `/external/send` 進來的信標「經 /external/send」、帶 `from_kind` 的跨機信標「跨機」，因為這兩種的名字沒有驗證過。看頁面不會標已讀；`POST /ui/inbox/read` 把未讀的全部標成已讀，之後照第 8 節 7 天清掉，沒標的一直留著。session 用 `send` 寄給這個名字時回傳的 `delivered_notification` 是 `false`（沒有東西可以叫醒人），信照樣留在這裡。MCP `broadcast` 不寄給 `human` 列（2-4），廣播在 `/ui/messages` 看。
+- **註銷**：`GET /ui/unregister?id=<列 id>` 顯示確認頁（那一列的種類、算在線的原因、狀態，以及註銷的後果），`POST /ui/unregister` 才釋放（同 1-5：名字放掉、蓋 `released_at`，並移除它的 MCP 推播登記、叫醒為它掛著的 `/poll`）。不看世代、不看它為什麼算在線。原本綁在這一列的 MCP 連線之後呼叫工具，會被當成還沒註冊，要重新 `register`。還在執行的 Claude Code session 會照 1-4 在下一次有人用 Switchboard 時用原名接回來；其他種類要自己重新註冊。那一列已經不在名冊上時轉回 `/ui` 並說明。
+- **離線但留著狀態的名字**：`session_status` 裡沒有任何啟用中的列持有的名字。`POST /ui/clear-status`（欄位 `alias`）刪掉那句狀態；名字有列持有時不刪。
+- **誰能送出表單**：四個 `POST` 都要求 `Host` 是 loopback，而且 `Origin` 標頭的來源等於 `Host`；不符合回 403。瀏覽器替別的網站送出的表單，`Origin` 是那個網站。頁面的 `Referrer-Policy` 是 `same-origin`：設成 `no-referrer` 時瀏覽器會把自己表單的 `Origin` 送成 `null`。這道檢查擋的是瀏覽器裡的其他網站，不是本機的程式（程式可以自己填 `Origin`），所以 `human` 不是身分證明。
+- 頁面同樣不含 script，值都經 HTML 跳脫。CSP 是 `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`，其他網站不能把它嵌進框架。
+
 ### 8. 定時清理
 
 背景執行，沒有對應的介面。
@@ -634,7 +651,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 | 編號 | 對象 | 規則 | 間隔 |
 |---|---|---|---|
 | 8-1 | 已讀的信 | `read_at` 超過 7 天就刪除。未讀的信不會被刪 | 每小時 |
-| 8-2 | 沒動靜的啟用中的列 | `last_activity` 與 `last_seen_at` 兩者中較晚的那個超過 24 小時，而且目前沒有 MCP 連線 → 釋放 | 每 2 小時 |
+| 8-2 | 沒動靜的啟用中的列 | `last_activity` 與 `last_seen_at` 兩者中較晚的那個超過 24 小時，而且目前沒有 MCP 連線 → 釋放（`human` 的列除外） | 每 2 小時 |
 | 8-3 | 已釋放的列 | `last_activity` 超過 30 天，而且沒有任何信的寄件人或收件人指著它 → 刪除 | 每小時 |
 | 8-4 | 狀態 | 這個名字最後一次被啟用中的列持有之後超過 7 天 → 刪除 | 每小時 |
 
