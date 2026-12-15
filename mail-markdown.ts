@@ -16,7 +16,9 @@ export function renderMailMarkdown(content: string): string {
   // off every tag below is one it produced. Links and images are rebuilt
   // from the one attribute each needs, so nothing else the parser may put
   // on them reaches the page.
-  const html = Bun.markdown.html(content, { noHtmlBlocks: true, noHtmlSpans: true, autolinks: { url: true } })
+  // Strikethrough is off: one tilde on each side is enough to open it, and a
+  // mail that names two home paths (`~/.claude`, `~/.codex`) loses the text between them.
+  const html = Bun.markdown.html(content, { noHtmlBlocks: true, noHtmlSpans: true, strikethrough: false, autolinks: { url: true } })
   let out = ''
   let copiedUpTo = 0
   /** The link being written: where its text starts in `out`, and where it leads (null when it leads nowhere). */

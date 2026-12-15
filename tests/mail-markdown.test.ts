@@ -108,4 +108,9 @@ describe('renderMailMarkdown', () => {
     const html = renderMailMarkdown('[https://github.com@evil.example/login](https://github.com@evil.example/login)')
     expect(html).toContain('>https://github.com@evil.example/login</a><span class="host">（evil.example）</span>')
   })
+  test('two home paths in one mail keep the text between them', () => {
+    const html = renderMailMarkdown('installed in ~/.claude/skills, read by all.\n【Codex】~/.codex/skills is next.')
+    expect(html).not.toContain('<del>')
+    expect(html).toContain('~/.claude/skills, read by all.')
+  })
 })

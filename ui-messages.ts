@@ -121,8 +121,19 @@ function nameHtml(alias: string | null, kind: string | null): string {
 function recipientHtml(recipient: MailRecipient): string {
   const state = recipient.read_at === null
     ? '<span class="unread">未讀</span>'
-    : `<span class="read">已讀 ${escapeHtml(shortTaipeiTime(recipient.read_at))}</span>`
-  return `<li>${nameHtml(recipient.alias, recipient.kind)} ${state}</li>`
+    : `<span class="read" title="已讀"><b aria-label="已讀">✓</b> ${escapeHtml(shortTaipeiTime(recipient.read_at))}</span>`
+  return `<li><span>${nameHtml(recipient.alias, recipient.kind)}</span>${state}</li>`
+}
+
+/** Above this many recipients the list folds into one summary line that opens on a click. */
+const RECIPIENTS_SHOWN_OPEN = 3
+
+function recipientsHtml(recipients: MailRecipient[]): string {
+  const list = `<ul class="to">${recipients.map(recipientHtml).join('')}</ul>`
+  if (recipients.length <= RECIPIENTS_SHOWN_OPEN) return list
+  const unread = recipients.filter((recipient) => recipient.read_at === null).length
+  const tally = unread === 0 ? '全部已讀' : `${recipients.length - unread} 位已讀，<strong>${unread} 位未讀</strong>`
+  return `<details class="to-fold"><summary>寄給 ${recipients.length} 位：${tally}</summary>${list}</details>`
 }
 
 function mailHtml(mail: RecentMail): string {
@@ -130,10 +141,11 @@ function mailHtml(mail: RecentMail): string {
     mail.is_broadcast ? tagHtml('廣播') : '',
     mail.via_peer ? tagHtml('跨機') : '',
     mail.via_external_send ? tagHtml('經 /external/send', 'warn') : '',
-  ].filter(Boolean).join(' ')
+    mail.sender_kind === null ? '' : kindHtml(mail.sender_kind),
+  ].join('')
   return `<article>
-<header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${nameHtml(mail.sender_alias, mail.sender_kind)} ${tags}</header>
-<ul class="to">${mail.recipients.map(recipientHtml).join('')}</ul>
+<header class="mail-head">${nameHtml(mail.sender_alias, null)} <time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time><span class="labels">${tags}</span></header>
+${recipientsHtml(mail.recipients)}
 <div class="md">${renderMailMarkdown(mail.content)}</div>
 </article>`
 }
