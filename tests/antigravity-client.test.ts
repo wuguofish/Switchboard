@@ -3,7 +3,7 @@
  * `watch.ts`, `state.ts`) against a live Switchboard daemon (#58 PR 2).
  */
 import { test, expect, spyOn, beforeEach, afterEach } from 'bun:test'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { Database } from 'bun:sqlite'
@@ -11,12 +11,16 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { startServer, type ServerHandle } from '../server'
 import {
+  ATOMIC_RENAME_MAX_RETRIES,
+  ATOMIC_RENAME_RETRY_DELAY_MS,
   acquireWatcherLock,
   deliveryMarker,
   isDeliveryAdoptedInTranscript,
   ownsWatcherLock,
   loadSessionState,
   releaseWatcherLockIfOwned,
+  withSessionLock,
+  writeJsonAtomic,
 } from '../clients/antigravity/state'
 import { runAntigravityHook } from '../clients/antigravity/hook'
 import { runAntigravityWatch } from '../clients/antigravity/watch'
@@ -886,5 +890,138 @@ test('replacing a watcher cancels its already pending long poll without a wake',
   } finally {
     for (const resolve of pending) resolve(Response.json({ status: 'no-session' }))
     await Promise.all([first, second])
+  }
+})
+
+test('writeJsonAtomic retries transient EPERM and EACCES before succeeding and leaves no .tmp files', () => {
+  const dir = join(tempDir, 'atomic-retry-ok')
+  const target = join(dir, 'state.json')
+  const sleeps: number[] = []
+  let calls = 0
+
+  writeJsonAtomic(target, { ok: true, count: 3 }, {
+    sleepSyncImpl: (ms) => { sleeps.push(ms) },
+    renameImpl: (oldPath, newPath) => {
+      calls++
+      if (calls === 1 || calls === 2) {
+        throw Object.assign(new Error('transient EPERM'), { code: 'EPERM' })
+      }
+      if (calls === 3) {
+        throw Object.assign(new Error('transient EACCES'), { code: 'EACCES' })
+      }
+      renameSync(oldPath, newPath)
+    },
+  })
+
+  expect(calls).toBe(4)
+  expect(sleeps).toEqual([
+    ATOMIC_RENAME_RETRY_DELAY_MS,
+    ATOMIC_RENAME_RETRY_DELAY_MS,
+    ATOMIC_RENAME_RETRY_DELAY_MS,
+  ])
+  expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual({ ok: true, count: 3 })
+  expect(readdirSync(dir)).toEqual(['state.json'])
+})
+
+test('writeJsonAtomic cleans up .tmp and rethrows when EPERM retries are exhausted or on non-retryable errors', () => {
+  const dir = join(tempDir, 'atomic-retry-fail')
+  const target = join(dir, 'state.json')
+  const epermErr = Object.assign(new Error('locked by scanner'), { code: 'EPERM' })
+  const sleeps: number[] = []
+  let epermCalls = 0
+
+  expect(() => writeJsonAtomic(target, { ok: false }, {
+    sleepSyncImpl: (ms) => { sleeps.push(ms) },
+    renameImpl: () => {
+      epermCalls++
+      throw epermErr
+    },
+  })).toThrow('locked by scanner')
+
+  expect(epermCalls).toBe(ATOMIC_RENAME_MAX_RETRIES + 1)
+  expect(sleeps).toHaveLength(ATOMIC_RENAME_MAX_RETRIES)
+  expect(readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([])
+  expect(existsSync(target)).toBe(false)
+
+  // Non-retryable error (e.g. EXDEV) must fail immediately on the first attempt and still remove .tmp.
+  const exdevSleeps: number[] = []
+  let exdevCalls = 0
+  expect(() => writeJsonAtomic(target, { ok: false }, {
+    sleepSyncImpl: (ms) => { exdevSleeps.push(ms) },
+    renameImpl: () => {
+      exdevCalls++
+      throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' })
+    },
+  })).toThrow('cross-device link')
+
+  expect(exdevCalls).toBe(1)
+  expect(exdevSleeps).toEqual([])
+  expect(readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([])
+})
+
+test('ownsWatcherLock serializes behind withSessionLock across processes and re-enters safely in-process', async () => {
+  const convId = 'lock-serialized'
+  const firstToken = acquireWatcherLock(stateDir, convId)
+  expect(ownsWatcherLock(stateDir, convId, firstToken)).toBe(true)
+
+  // Re-entrant call inside withSessionLock (as used by watch.ts and releaseWatcherLockIfOwned) must not self-deadlock.
+  const nestedOwned = withSessionLock(stateDir, convId, () => ownsWatcherLock(stateDir, convId, firstToken))
+  expect(nestedOwned).toBe(true)
+
+  // A separate writer process holds withSessionLock for ~120ms before writing a new token;
+  // ownsWatcherLock in this process waits for the transaction to commit and observes the new state cleanly.
+  const stateModule = join(import.meta.dir, '..', 'clients', 'antigravity', 'state.ts').replace(/\\/g, '/')
+  const readyFlag = join(stateDir, 'lock-held')
+  const writer = Bun.spawn([
+    process.execPath,
+    '-e',
+    `import { writeFileSync } from 'fs';
+     import { acquireWatcherLock, withSessionLock } from '${stateModule}';
+     withSessionLock(${JSON.stringify(stateDir)}, ${JSON.stringify(convId)}, () => {
+       writeFileSync(${JSON.stringify(readyFlag)}, '');
+       Bun.sleepSync(120);
+       acquireWatcherLock(${JSON.stringify(stateDir)}, ${JSON.stringify(convId)});
+     });`,
+  ], { stdout: 'pipe', stderr: 'pipe' })
+
+  try {
+    const deadline = Date.now() + 3_000
+    while (!existsSync(readyFlag) && Date.now() < deadline) await Bun.sleep(10)
+    expect(existsSync(readyFlag)).toBe(true)
+
+    expect(ownsWatcherLock(stateDir, convId, firstToken)).toBe(false)
+    expect(await writer.exited).toBe(0)
+  } finally {
+    if (writer.exitCode === null) writer.kill()
+    await writer.exited
+  }
+
+  // If another process holds withSessionLock past SQLITE busy_timeout (2000ms),
+  // ownsWatcherLock must NOT treat SQLITE_BUSY as losing ownership (`false`).
+  const busyConvId = 'lock-busy-timeout'
+  const heldToken = acquireWatcherLock(stateDir, busyConvId)
+  const busyFlag = join(stateDir, 'busy-lock-held')
+  const longHolder = Bun.spawn([
+    process.execPath,
+    '-e',
+    `import { writeFileSync } from 'fs';
+     import { withSessionLock } from '${stateModule}';
+     withSessionLock(${JSON.stringify(stateDir)}, ${JSON.stringify(busyConvId)}, () => {
+       writeFileSync(${JSON.stringify(busyFlag)}, '');
+       Bun.sleepSync(2_600);
+     });`,
+  ], { stdout: 'pipe', stderr: 'pipe' })
+
+  try {
+    const deadline = Date.now() + 3_000
+    while (!existsSync(busyFlag) && Date.now() < deadline) await Bun.sleep(10)
+    expect(existsSync(busyFlag)).toBe(true)
+
+    expect(ownsWatcherLock(stateDir, busyConvId, heldToken)).toBe(true)
+    expect(await longHolder.exited).toBe(0)
+    expect(ownsWatcherLock(stateDir, busyConvId, heldToken)).toBe(true)
+  } finally {
+    if (longHolder.exitCode === null) longHolder.kill()
+    await longHolder.exited
   }
 })

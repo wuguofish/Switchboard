@@ -21,13 +21,25 @@ import {
 } from 'fs'
 import { Database } from 'bun:sqlite'
 import { homedir } from 'os'
-import { dirname, join } from 'path'
+import { dirname, join, resolve } from 'path'
 import { randomUUID } from 'crypto'
 import { inboxDeliveryTextWithPreamble, type InboxDelivery } from '../../inbox-delivery'
 
 export const MAX_INJECT_ATTEMPTS = 3
 export const BASE_BACKOFF_MS = 5_000
 export const MAX_BACKOFF_MS = 300_000
+
+/**
+ * Bounded retry budget for `writeJsonAtomic`'s `renameSync` when another
+ * process on Windows (antivirus scanner, NTFS indexer, or an overlapping
+ * reader) briefly holds the target file open (`EPERM` / `EACCES`).
+ * Maximum total wait per atomic write is `8 * 25ms = 200ms`; other error
+ * codes fail immediately without retrying.
+ */
+export const ATOMIC_RENAME_MAX_RETRIES = 8
+export const ATOMIC_RENAME_RETRY_DELAY_MS = 25
+
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES'])
 
 export function defaultStateDir(): string {
   return (process.env.SWITCHBOARD_POLLER_STATE_DIR || join(homedir(), '.claude')).replace(/\\/g, '/')
@@ -160,12 +172,45 @@ export function isDeliveryAdoptedInTranscript(
   return true
 }
 
-export function writeJsonAtomic(filePath: string, data: unknown): void {
+export interface WriteJsonAtomicOptions {
+  renameImpl?: (oldPath: string, newPath: string) => void
+  sleepSyncImpl?: (ms: number) => void
+}
+
+export function writeJsonAtomic(
+  filePath: string,
+  data: unknown,
+  opts: WriteJsonAtomicOptions = {},
+): void {
+  const rename = opts.renameImpl ?? renameSync
+  const sleepSync = opts.sleepSyncImpl ?? Bun.sleepSync
   const dir = dirname(filePath)
   mkdirSync(dir, { recursive: true })
   const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
   writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8')
-  renameSync(tmpPath, filePath)
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rename(tmpPath, filePath)
+      return
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      // Wait briefly for another process (antivirus, NTFS indexer, or a
+      // concurrent reader) to release the file handle; never retry other errors.
+      if (
+        typeof code === 'string' &&
+        RETRYABLE_RENAME_CODES.has(code) &&
+        attempt < ATOMIC_RENAME_MAX_RETRIES
+      ) {
+        sleepSync(ATOMIC_RENAME_RETRY_DELAY_MS)
+        continue
+      }
+      try {
+        rmSync(tmpPath, { force: true })
+      } catch {}
+      throw err
+    }
+  }
 }
 
 // --- Non-overwritable per-attempt delivery snapshots ---
@@ -350,15 +395,31 @@ export function computeBackoffMs(stalledCount: number): number {
   return Math.min(BASE_BACKOFF_MS * (2 ** exp), MAX_BACKOFF_MS)
 }
 
+const heldSessionLocks = new Set<string>()
+
 // SQLite's immediate transaction supplies an OS-backed, crash-released
 // cross-process mutex. Keep the existing JSON format and hold this only for
-// synchronous local work, never while polling, sleeping or acknowledging.
+// synchronous local file reads/writes (the only pause inside the lock is
+// writeJsonAtomic's bounded <=200ms EPERM/EACCES rename retry), never across
+// network I/O, polling, backoff sleeps, or acknowledgements.
+// Re-entrant calls within the same synchronous transaction reuse the outer lock.
 export function withSessionLock<T>(stateDir: string, conversationId: string, work: () => T): T {
   mkdirSync(stateDir, { recursive: true })
-  const db = new Database(join(stateDir, `agy-session-${sanitizeId(conversationId)}.mutex.sqlite`), { create: true })
+  const mutexPath = resolve(stateDir, `agy-session-${sanitizeId(conversationId)}.mutex.sqlite`)
+  if (heldSessionLocks.has(mutexPath)) {
+    return work()
+  }
+  const db = new Database(mutexPath, { create: true })
   try {
     db.exec('PRAGMA busy_timeout = 2000')
-    return db.transaction(work).immediate()
+    return db.transaction(() => {
+      heldSessionLocks.add(mutexPath)
+      try {
+        return work()
+      } finally {
+        heldSessionLocks.delete(mutexPath)
+      }
+    }).immediate()
   } finally {
     db.close()
   }
@@ -378,12 +439,26 @@ function watcherLockPath(stateDir: string, conversationId: string): string {
   return join(stateDir, `agy-watch-${sanitizeId(conversationId)}.lock.json`)
 }
 
+/**
+ * Returns `false` only when the lock file is missing/unreadable or holds a
+ * different token. If the session mutex itself cannot be acquired within
+ * `busy_timeout` (`SQLITE_BUSY`), keep ownership (`true` while the lock file
+ * still exists) rather than falsely terminating an active watcher.
+ */
 export function ownsWatcherLock(stateDir: string, conversationId: string, token: string): boolean {
+  const lockPath = watcherLockPath(stateDir, conversationId)
+  if (!existsSync(lockPath)) return false
   try {
-    const record = JSON.parse(readFileSync(watcherLockPath(stateDir, conversationId), 'utf8'))
-    return record.token === token && record.conversationId === conversationId
+    return withSessionLock(stateDir, conversationId, () => {
+      try {
+        const record = JSON.parse(readFileSync(lockPath, 'utf8'))
+        return record.token === token && record.conversationId === conversationId
+      } catch {
+        return false
+      }
+    })
   } catch {
-    return false
+    return existsSync(lockPath)
   }
 }
 
