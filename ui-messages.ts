@@ -136,7 +136,7 @@ function mailHtml(mail: RecentMail): string {
     mail.is_broadcast ? '<span class="tag">廣播</span>' : '',
     mail.via_peer ? '<span class="tag">跨機</span>' : '',
     mail.via_external_send ? '<span class="tag">經 /external/send</span>' : '',
-  ].join('')
+  ].filter(Boolean).join(' ')
   return `<article>
 <header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${nameHtml(mail.sender_alias, mail.sender_kind)} ${tags}</header>
 <ul class="to">${mail.recipients.map(recipientHtml).join('')}</ul>
