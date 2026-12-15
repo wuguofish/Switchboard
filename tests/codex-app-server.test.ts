@@ -146,3 +146,10 @@ test('lists every loaded thread across pages, and null when the server cannot be
   codex.stop()
   expect(await codex.loadedThreadIds()).toBeNull()
 })
+
+test('a loaded-thread list that never ends is given up on', async () => {
+  fake.loadedListNeverEnds = true
+
+  expect(await codex.loadedThreadIds()).toBeNull()
+  expect(fake.requests).toHaveLength(100)
+})

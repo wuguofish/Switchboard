@@ -68,6 +68,9 @@ export function openWebSocket(url: string): WebSocket {
   }
 }
 
+/** A list that has not ended after this many pages counts as one the app-server could not give. */
+const LOADED_LIST_MAX_PAGES = 100
+
 interface Pending {
   resolve: (value: any) => void
   reject: (error: Error) => void
@@ -259,13 +262,14 @@ export function connectCodexAppServer(
         await ensureConnected()
         const ids: string[] = []
         let cursor: string | null = null
-        do {
-          const page: any = await request('thread/loaded/list', cursor === null ? {} : { cursor })
-          if (!Array.isArray(page?.data)) return null
-          ids.push(...page.data.filter((id: unknown): id is string => typeof id === 'string'))
-          cursor = typeof page.nextCursor === 'string' ? page.nextCursor : null
-        } while (cursor !== null)
-        return ids
+        for (let page = 0; page < LOADED_LIST_MAX_PAGES; page++) {
+          const result: any = await request('thread/loaded/list', cursor === null ? {} : { cursor })
+          if (!Array.isArray(result?.data)) return null
+          ids.push(...result.data.filter((id: unknown): id is string => typeof id === 'string'))
+          cursor = typeof result.nextCursor === 'string' ? result.nextCursor : null
+          if (cursor === null) return ids
+        }
+        return null
       } catch {
         return null
       }
