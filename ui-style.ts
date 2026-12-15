@@ -149,7 +149,8 @@ article { margin-top: 1.25rem; padding: 1.5rem; }
 .to-fold .to li { justify-content: space-between; }
 .to-fold .to li > span:first-child { flex-wrap: nowrap; white-space: nowrap; }
 .to li > span:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .4rem; }
-.to li > span:first-child::before { content: "→"; color: var(--accent); }
+.to::before { content: "寄給"; }
+.to-fold .to::before { content: none; }
 .to .read, .to .unread { flex: none; }
 .to .read b { color: var(--accent); }
 .to-fold { margin-top: .5rem; font-size: .8125rem; color: var(--muted); }
