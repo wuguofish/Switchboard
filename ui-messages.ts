@@ -7,6 +7,8 @@
  */
 
 import type { Database } from 'bun:sqlite'
+import { escapeHtml } from './html'
+import { MAIL_MARKDOWN_STYLE, renderMailMarkdown } from './mail-markdown'
 import { toTaipeiISOString } from './time'
 
 export const RECENT_MAIL_LIMIT = 30
@@ -104,15 +106,6 @@ export function hasLoopbackHost(req: Request): boolean {
   return LOOPBACK_HOST_RE.test(req.headers.get('host') ?? new URL(req.url).host)
 }
 
-export function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
 /** `2026-12-15T17:21:50.123+08:00` shown as `12-15 17:21:50`. */
 function shortTaipeiTime(utcIso: string): string {
   const taipei = toTaipeiISOString(utcIso)
@@ -140,7 +133,7 @@ function mailHtml(mail: RecentMail): string {
   return `<article>
 <header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${nameHtml(mail.sender_alias, mail.sender_kind)} ${tags}</header>
 <ul class="to">${mail.recipients.map(recipientHtml).join('')}</ul>
-<pre>${escapeHtml(mail.content)}</pre>
+<div class="md">${renderMailMarkdown(mail.content)}</div>
 </article>`
 }
 
@@ -158,7 +151,6 @@ ul.to { list-style: none; margin: .25rem 0 .5rem; padding: 0; display: flex; fle
 ul.to li::before { content: "→ "; color: GrayText; }
 .unread { color: #b45309; }
 .read { color: GrayText; }
-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: .9375rem; }
 `
 
 export function renderRecentMailPage(mails: RecentMail[], limit = RECENT_MAIL_LIMIT): string {
@@ -171,7 +163,7 @@ export function renderRecentMailPage(mails: RecentMail[], limit = RECENT_MAIL_LI
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Switchboard 最新 ${limit} 筆信</title>
-<style>${PAGE_STYLE}</style>
+<style>${PAGE_STYLE}${MAIL_MARKDOWN_STYLE}</style>
 </head>
 <body>
 <h1>最新 ${limit} 筆信</h1>
