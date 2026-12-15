@@ -101,7 +101,9 @@ textarea::placeholder { color: var(--muted); }
 .send { flex-wrap: nowrap; align-items: flex-end; }
 .send .hint { flex: 1; }
 .send button { margin-left: auto; flex: none; }
-fieldset { padding: 0; border: 0; margin: 0 0 .75rem; display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .75rem; }
+:root { --groups-row: 1.75rem; }
+fieldset { padding: 0; border: 0; margin: 0 0 .75rem; min-height: var(--groups-row); display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .75rem; }
+.write .heading { margin-bottom: calc(1rem + var(--groups-row) + .75rem); }
 legend { float: left; padding: 0; font-size: .8125rem; font-weight: 600; color: var(--muted); letter-spacing: 0; }
 .kinds { gap: .375rem; }
 .kinds label { padding: .125rem .75rem; background: var(--paper); border-radius: 1rem; border: 1px solid var(--line); font-size: .8125rem; }
