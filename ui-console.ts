@@ -213,7 +213,6 @@ function sendSectionHtml(view: ConsoleView): string {
 <div class="heading"><h2>收件人</h2><span class="count">${online} 在線 · 共 ${view.sessions.length} 位</span></div>
 <fieldset class="groups"><legend>按種類群寄</legend>
 <div class="kinds">${kinds}</div>
-<p class="hint">群寄包含離線成員；Codex、OpenCode 收信會喚醒對話，各用一輪額度。</p>
 </fieldset>
 <div class="sheet roster">
 ${view.sessions.map(session => sessionRowHtml(session, tickedIds.has(session.id))).join('\n')}
@@ -224,7 +223,7 @@ ${view.sessions.map(session => sessionRowHtml(session, tickedIds.has(session.id)
 <div class="sheet letter">
 <div class="from">寄件人　<strong>${escapeHtml(view.human_name)}</strong> ${kindHtml('human')}</div>
 <textarea aria-label="信件內容" name="message" required maxlength="${MESSAGE_MAX_LENGTH}" placeholder="要說明的事…">${escapeHtml(view.draft?.message ?? '')}</textarea>
-<div class="send"><span class="hint">多人收信時，信末會附上收件人名單。</span>
+<div class="send"><span class="hint">多人收信時，信末會附上收件人名單。<br>群寄包含離線成員；Codex、OpenCode 收信會喚醒對話，各用一輪額度。</span>
 <button type="submit">寄出 ↗</button></div>
 </div>
 </section>

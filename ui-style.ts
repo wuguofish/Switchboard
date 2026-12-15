@@ -98,10 +98,11 @@ input { width: 1.12rem; height: 1.12rem; margin: 0; accent-color: var(--accent);
 .from { padding: 1.1rem 0; border-bottom: 1px dashed var(--line); }
 textarea { display: block; background: repeating-linear-gradient(transparent 0 calc(2rem - 1px),var(--line) calc(2rem - 1px) 2rem); width: 100%; height: 14rem; resize: vertical; margin: 1rem 0 1.5rem; line-height: 2rem; padding: 0; border: none; }
 textarea::placeholder { color: var(--muted); }
-.send button { margin-left: auto; }
+.send { flex-wrap: nowrap; align-items: flex-end; }
+.send .hint { flex: 1; }
+.send button { margin-left: auto; flex: none; }
 fieldset { padding: 0; border: 0; margin: 0 0 .75rem; display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .75rem; }
 legend { float: left; padding: 0; font-size: .8125rem; font-weight: 600; color: var(--muted); letter-spacing: 0; }
-.groups .hint { flex-basis: 100%; margin: 0; font-size: .75rem; }
 .kinds { gap: .375rem; }
 .kinds label { padding: .125rem .75rem; background: var(--paper); border-radius: 1rem; border: 1px solid var(--line); font-size: .8125rem; }
 .kinds label:has(:checked) { border-color: var(--accent); color: var(--accent); font-weight: 600; box-shadow: none; }
@@ -135,6 +136,5 @@ article { margin-top: 1.25rem; padding: 1.5rem; }
   .person label { padding-left: .7rem; gap: .5rem; }
   article, .mail-row { padding: 1rem; }
   time { width: 100%; }
-  .send .hint { flex: 1; }
 }
 `
