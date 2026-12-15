@@ -8,6 +8,16 @@ const sections = {
   messages: ['/ui/messages', '最新的信'],
 }
 
+/** The label that names a session's kind; the stylesheet colours the kinds it knows. */
+export function kindHtml(kind: string): string {
+  return `<span class="kind" data-kind="${escapeHtml(kind)}">${escapeHtml(kind)}</span>`
+}
+
+/** A label for how a mail travelled. `warn` marks one whose sender name nobody checked. */
+export function tagHtml(text: string, tone: 'plain' | 'peer' | 'warn' = 'plain'): string {
+  return `<span class="tag ${tone}">${escapeHtml(text)}</span>`
+}
+
 export function page(title: string, body: string, active: keyof typeof sections, unread = 0): string {
   const links = Object.entries(sections).map(([key, [path, label]]) => {
     const count = key === 'inbox' && unread > 0 ? `（${unread} 封未讀）` : ''

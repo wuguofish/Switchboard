@@ -185,10 +185,10 @@ describe('console routes', () => {
     const alpha = await connect('alpha')
     await post('/ui/send', [['message', 'status?'], ['kind', 'claude_code']])
     await call(alpha, 'send', { to: 'operator', message: 'real reply' })
-    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).not.toContain('<span class="kind">經 /external/send</span>')
+    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).not.toContain('<span class="tag warn">經 /external/send</span>')
 
     await fetch(`${BASE}/external/send`, { method: 'POST', body: JSON.stringify({ from: 'alpha', to: 'operator', message: 'forged reply' }) })
-    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).toContain('<span class="kind">經 /external/send</span>')
+    expect(await (await fetch(`${BASE}/ui/inbox`)).text()).toContain('<span class="tag warn">經 /external/send</span>')
 
     const marked = await post('/ui/inbox/read', [])
     expect(marked.headers.get('location')).toBe('/ui/inbox?note=inbox-read&n=2')

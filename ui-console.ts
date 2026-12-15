@@ -14,7 +14,7 @@ import type { Database } from 'bun:sqlite'
 import type { OnlineReason } from './online'
 import { nowUtc, toTaipeiISOString } from './time'
 import { escapeHtml } from './html'
-import { page } from './ui-page'
+import { kindHtml, page, tagHtml } from './ui-page'
 import { renderMailMarkdown } from './mail-markdown'
 import { hasLoopbackHost } from './ui-messages'
 
@@ -170,6 +170,7 @@ const ONLINE_REASON_TEXT: Record<OnlineReason, string> = {
   waiting: '在線：掛著等信',
   recent: '在線：5 分鐘內報到過',
 }
+const OFFLINE_TEXT = '離線，名字還掛著'
 
 function shortTaipeiTime(utcIso: string): string {
   const taipei = toTaipeiISOString(utcIso)
@@ -182,16 +183,19 @@ function kindCounts(sessions: ConsoleSession[]): Array<[string, number]> {
   return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b))
 }
 
+/** The lamp and the words for whether a session is reachable right now. */
+function stateHtml(reason: OnlineReason | null): string {
+  const text = reason === null ? OFFLINE_TEXT : ONLINE_REASON_TEXT[reason]
+  return `<span class="state ${reason ?? 'offline'}"><i class="lamp ${reason ?? 'offline'}" aria-hidden="true"></i>${escapeHtml(text)}</span>`
+}
+
 function sessionRowHtml(session: ConsoleSession, ticked: boolean): string {
-  const state = session.online_reason === null
-    ? '<span class="offline">離線，名字還掛著</span>'
-    : escapeHtml(ONLINE_REASON_TEXT[session.online_reason])
   const id = escapeHtml(session.id)
-  return `<div class="person">
+  const status = session.status === null ? '' : `\n<span class="status">${escapeHtml(session.status)}</span>`
+  return `<div class="person${session.online_reason === null ? ' off' : ''}">
 <label><input type="checkbox" name="to" value="${id}"${ticked ? ' checked' : ''}>
-<span><strong>${escapeHtml(session.alias)}</strong> <span class="kind">${escapeHtml(session.kind)}</span>
-<span class="status">${session.status === null ? '尚無狀態' : escapeHtml(session.status)}</span>
-<span class="state">${state} · 最近動作 ${escapeHtml(shortTaipeiTime(session.last_activity))}</span></span></label>
+<span><strong>${escapeHtml(session.alias)}</strong> ${kindHtml(session.kind)}
+<span class="meta">${stateHtml(session.online_reason)}<span class="when">最近動作 ${escapeHtml(shortTaipeiTime(session.last_activity))}</span></span>${status}</span></label>
 <a href="/ui/unregister?id=${encodeURIComponent(session.id)}" aria-label="註銷 ${escapeHtml(session.alias)}">註銷</a>
 </div>`
 }
@@ -214,7 +218,7 @@ ${view.sessions.map(session => sessionRowHtml(session, tickedIds.has(session.id)
 <section class="write">
 <div class="heading"><h2>寫信</h2><a href="#groups">按種類群寄 ↓</a></div>
 <div class="sheet letter">
-<div class="from">寄件人　<strong>${escapeHtml(view.human_name)}</strong> <span class="kind">human</span></div>
+<div class="from">寄件人　<strong>${escapeHtml(view.human_name)}</strong> ${kindHtml('human')}</div>
 <textarea aria-label="信件內容" name="message" required maxlength="${MESSAGE_MAX_LENGTH}" placeholder="要說明的事…">${escapeHtml(view.draft?.message ?? '')}</textarea>
 <div class="send"><span class="hint">多人收信時，信末會附上收件人名單。</span>
 <button type="submit">寄出 ↗</button></div>
@@ -229,8 +233,8 @@ ${view.sessions.map(session => sessionRowHtml(session, tickedIds.has(session.id)
 
 function mailSenderHtml(mail: HumanMail): string {
   const sender = mail.sender_alias === null ? '<span class="gone">名字已釋放</span>' : escapeHtml(mail.sender_alias)
-  const kind = mail.sender_kind === null ? '' : ` <span class="kind">${escapeHtml(mail.sender_kind)}</span>`
-  const origin = mail.via_peer ? ' <span class="kind">跨機</span>' : mail.via_external_send ? ' <span class="kind">經 /external/send</span>' : ''
+  const kind = mail.sender_kind === null ? '' : ` ${kindHtml(mail.sender_kind)}`
+  const origin = mail.via_peer ? ` ${tagHtml('跨機', 'peer')}` : mail.via_external_send ? ` ${tagHtml('經 /external/send', 'warn')}` : ''
   return `${sender}${kind}${origin}`
 }
 
@@ -254,7 +258,7 @@ export function renderInboxPage(inbox: HumanMail[], notice?: ConsoleView['notice
   return page('Switchboard 收件匣', `<div class="heading"><h1>收件匣</h1>${markAll}</div>
 ${notice ? `<p class="notice ${notice.ok ? 'ok' : 'bad'}">${escapeHtml(notice.text)}</p>` : ''}
 <p class="hint">最近 ${HUMAN_INBOX_LIMIT} 封來信 · 開啟即標為已讀，7 天後清除。<br>經 /external/send 寄來的信，寄件人名稱未經驗證。</p>
-<div class="sheet letters">${inbox.length === 0 ? '<p>目前沒有信。</p>' : rows}</div>`, 'inbox')
+<div class="sheet letters">${inbox.length === 0 ? '<p>目前沒有信。</p>' : rows}</div>`, 'inbox', unread)
 }
 
 export function renderMailPage(mail: HumanMail, canReply: boolean): string {
@@ -271,19 +275,17 @@ ${reply}`, 'inbox')
 
 function offlineSectionHtml(statuses: OfflineStatus[]): string {
   if (statuses.length === 0) return ''
-  const rows = statuses.map((status) => `<tr>
-<td>${escapeHtml(status.alias)}</td>
-<td class="status">${escapeHtml(status.status)}<br><span class="offline">寫於 ${escapeHtml(shortTaipeiTime(status.updated_at))}</span></td>
-<td class="act"><form class="inline" method="post" action="/ui/clear-status"><button type="submit" name="alias" value="${escapeHtml(status.alias)}">清掉</button></form></td>
-</tr>`).join('\n')
+  const rows = statuses.map((status) => `<div class="person note off">
+<span><strong>${escapeHtml(status.alias)}</strong>
+<span class="meta"><span class="when">寫於 ${escapeHtml(shortTaipeiTime(status.updated_at))}</span></span>
+<span class="status">${escapeHtml(status.status)}</span></span>
+<form method="post" action="/ui/clear-status"><button type="submit" name="alias" value="${escapeHtml(status.alias)}">清掉</button></form>
+</div>`).join('\n')
   return `<h2 class="history">離線但留著狀態的名字</h2>
 <p class="hint">session 已經不在，只剩它最後寫的那句狀態。<br>不清的話，名字沒人用滿 7 天後自己消失。</p>
-<table>
-<thead><tr><th>名字</th><th>最後的狀態</th><th></th></tr></thead>
-<tbody>
+<div class="sheet">
 ${rows}
-</tbody>
-</table>`
+</div>`
 }
 
 export function renderConsolePage(view: ConsoleView): string {
@@ -298,15 +300,14 @@ ${offlineSectionHtml(view.offline_statuses)}`, 'console', view.unread_count)
 
 /** The page between clicking 註銷 and the name being released: what will happen, and one button to do it. */
 export function renderUnregisterPage(session: ConsoleSession): string {
-  const state = session.online_reason === null ? '離線，名字還掛著' : ONLINE_REASON_TEXT[session.online_reason]
   const consequence = session.kind === 'claude_code'
     ? '這個 session 如果其實還開著，下一次有人用 Switchboard 時會自動用原本的名字接回來。'
     : '這個 session 如果其實還開著，要它自己重新註冊才會回到名冊。'
   return page(`註銷 ${session.alias}`, `<h1>註銷 ${escapeHtml(session.alias)}</h1>
 
 <dl>
-<dt>種類</dt><dd>${escapeHtml(session.kind)}</dd>
-<dt>狀態</dt><dd>${escapeHtml(state)}</dd>
+<dt>種類</dt><dd>${kindHtml(session.kind)}</dd>
+<dt>狀態</dt><dd>${stateHtml(session.online_reason)}</dd>
 <dt>最近動作</dt><dd>${escapeHtml(shortTaipeiTime(session.last_activity))}</dd>
 <dt>它說自己在做什麼</dt><dd>${session.status === null ? '（沒寫）' : escapeHtml(session.status)}</dd>
 </dl>

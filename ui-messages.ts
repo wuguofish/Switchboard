@@ -8,7 +8,7 @@
 
 import type { Database } from 'bun:sqlite'
 import { escapeHtml } from './html'
-import { page } from './ui-page'
+import { kindHtml, page, tagHtml } from './ui-page'
 import { renderMailMarkdown } from './mail-markdown'
 import { toTaipeiISOString } from './time'
 
@@ -115,7 +115,7 @@ function shortTaipeiTime(utcIso: string): string {
 
 function nameHtml(alias: string | null, kind: string | null): string {
   const name = alias === null ? '<span class="gone">名字已釋放</span>' : escapeHtml(alias)
-  return kind === null ? name : `${name} <span class="kind">${escapeHtml(kind)}</span>`
+  return kind === null ? name : `${name} ${kindHtml(kind)}`
 }
 
 function recipientHtml(recipient: MailRecipient): string {
@@ -127,9 +127,9 @@ function recipientHtml(recipient: MailRecipient): string {
 
 function mailHtml(mail: RecentMail): string {
   const tags = [
-    mail.is_broadcast ? '<span class="tag">廣播</span>' : '',
-    mail.via_peer ? '<span class="tag">跨機</span>' : '',
-    mail.via_external_send ? '<span class="tag">經 /external/send</span>' : '',
+    mail.is_broadcast ? tagHtml('廣播') : '',
+    mail.via_peer ? tagHtml('跨機', 'peer') : '',
+    mail.via_external_send ? tagHtml('經 /external/send', 'warn') : '',
   ].filter(Boolean).join(' ')
   return `<article>
 <header><time>${escapeHtml(shortTaipeiTime(mail.created_at))}</time> ${nameHtml(mail.sender_alias, mail.sender_kind)} ${tags}</header>
