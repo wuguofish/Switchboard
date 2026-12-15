@@ -76,6 +76,14 @@ bun test tests/integration.test.ts
 
 **順便**：body 要先讀一次判斷是不是 `isInitializeRequest`，讀完後要把 `parsedBody` 當第二參數傳給 `handleRequest`，不然 transport 會 double-read body 報錯。看 `createMcpSession()` 那段就知道怎麼接。
 
+### 3. Bun.serve 對空 ReadableStream 延遲送出 HTTP 200 header 會卡住 Go MCP client（如 Antigravity `agy`）
+
+**症狀**：`agy` 掛上 `http://127.0.0.1:9876/mcp` 後工具清單一直沒出現，CLI log 持續印 `mcp_manager.go: MCP: 1 server(s) still connecting after 30s: switchboard`；但用 JS SDK `StreamableHTTPClientTransport` 寫的測試卻秒通。
+
+**原因**：`agy`（Go `net/http`）在 `POST /mcp` (`initialize`) 之後會同步發 `GET /mcp`（`Accept: text/event-stream`）並等待收到 HTTP response headers 才算握手完成。`WebStandardStreamableHTTPServerTransport` 回傳的空 SSE `ReadableStream` 在推第一則 notification 前是 0 bytes，而 `Bun.serve` 在 stream 寫入第一個 chunk 前連 `HTTP/1.1 200 OK` 標頭都不會 flush 到 TCP socket 上（`curl -v` 逾時斷線瞬間才吐出 header）。因為 `antigravity` 列不登記 MCP 推播通知，這個 `GET /mcp` 永遠不會有第一個 byte，導致 Go client 無限等待 header。
+
+**修法**：依 MCP Streamable HTTP 規範，對 `initialize` 認出 `antigravity-client` 的連線在 `GET /mcp` 直接回 `405 Method Not Allowed`（代表此端點不提供伺服器端 SSE 推播），`agy` 收到 `405` 立即完成握手送出 `tools/list`，同時省掉每 255s 被 `idleTimeout` 切斷的空 SSE 重連。
+
 ## Phase 2.5: Auto-wake with per-session identity（opt-in）
 
 背景 poller + Stop hook auto-wake，讓 idle session 有新訊息時自動喚醒。身份綁定從 workspace 層級（Phase 2 的 `SWITCHBOARD_ROLE` env var）移到每個 Claude Code session 的 `session_id`，所以同一個 workspace 裡並行的多個 session 各自有獨立身份、獨立 poller。
