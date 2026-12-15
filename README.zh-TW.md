@@ -311,7 +311,7 @@ Antigravity CLI（`agy`）的頂層對話同樣使用同一套 MCP 工具並保�
   - `{status: "unread", count, alias, generation, message}` — Stop-hook shim 應 `exit 2`；`generation` 給 `/messages/read` 用
   - `{status: "timeout"}` — shim 重新撥接
   - `{status: "no-session"}` — alias 消失；shim `exit 0`
-  - `antigravity` 列另可加 `&deliver=1` 做零等待取信：續租但不標已讀，回傳 `{status: "unread" | "empty", generation, delivery}`（搭配 `POST /messages/ack` 確認）。
+  - `antigravity` 列另可加 `&deliver=1` 做零等待取信：續租但不標已讀，回傳 `{status: "unread" | "empty", generation, delivery, polling}`（搭配 `POST /messages/ack` 確認）。布林值 `polling` 表示此對話當下是否已有長輪詢在等信。零等待查詢本身不會登記為 waiter。
 - `GET /monitor?cc_session_id=<uuid>` — 為 Claude Code 的 `Monitor` tool 設計的長駐 chunked text stream，每行一個 event：
   - `hello <alias>` — 連上時的 baseline，inbox 空時才發
   - `inbox <json>` — 未讀訊息本身，`{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, sender_notice?}]}`；連上時有未讀就發、之後每有 `send` / `broadcast` 到就發，送出同時把那些列標成已讀

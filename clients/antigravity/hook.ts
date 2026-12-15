@@ -25,13 +25,12 @@ import {
   computeBackoffMs,
   createDeliveryAttempt,
   defaultDaemonUrl,
-  defaultIsPidAlive,
   defaultStateDir,
   emptySessionState,
   findMatchingAttempts,
   formatInjectedDelivery,
   isDeliveryAdoptedInTranscript,
-  isWatcherHealthy,
+  withSessionLock,
   loadSessionState,
   messageBatchSignature,
   pruneStaleDeliveryAttempts,
@@ -44,13 +43,13 @@ export interface HookRuntimeOptions {
   stateDir?: string
   fetchImpl?: typeof fetch
   nowMs?: () => number
-  isPidAlive?: (pid: number) => boolean
   generateDeliveryId?: () => string
   onDiagnostic?: (line: string) => void
 }
 
 interface PeekResponse {
   status: 'no-session' | 'empty' | 'unread'
+  polling?: unknown
   generation?: number
   delivery?: InboxDelivery | null
 }
@@ -125,7 +124,6 @@ export async function runAntigravityHook(
   const stateDir = opts.stateDir ?? defaultStateDir()
   const fetchImpl = opts.fetchImpl ?? fetch
   const nowMs = opts.nowMs ?? Date.now
-  const isPidAlive = opts.isPidAlive ?? defaultIsPidAlive
   const generateDeliveryId = opts.generateDeliveryId ?? randomUUID
   const logDiag = opts.onDiagnostic ?? ((line: string) => {
     try { process.stderr.write(`switchboard-agy-hook: ${line}\n`) } catch {}
@@ -182,16 +180,18 @@ export async function runAntigravityHook(
       fetchImpl,
     )
     if (ackStatus === 'acked') {
-      const state = loadSessionState(stateDir, conversationId)
-      for (const id of attempt.messageIds) {
-        delete state.attemptsByMessageId[id]
-      }
-      state.remindedDegradedSignature = null
-      state.stalledCount = 0
-      state.backoffUntilMs = 0
-      state.lastStalledUnreadCount = 0
-      state.degradedReason = null
-      saveSessionState(stateDir, state)
+      withSessionLock(stateDir, conversationId, () => {
+        const state = loadSessionState(stateDir, conversationId)
+        for (const id of attempt.messageIds) {
+          delete state.attemptsByMessageId[id]
+        }
+        state.remindedDegradedSignature = null
+        state.stalledCount = 0
+        state.backoffUntilMs = 0
+        state.lastStalledUnreadCount = 0
+        state.degradedReason = null
+        saveSessionState(stateDir, state)
+      })
     }
     return {}
   }
@@ -205,104 +205,105 @@ export async function runAntigravityHook(
       return {}
     }
 
-    if (peek.status === 'empty' || !peek.delivery || !Array.isArray(peek.delivery.messages) || peek.delivery.messages.length === 0) {
-      const state = loadSessionState(stateDir, conversationId)
-      if (
-        Object.keys(state.attemptsByMessageId).length > 0 ||
-        state.stalledCount > 0 ||
-        state.remindedDegradedSignature !== null ||
-        state.backoffUntilMs > 0 ||
-        state.degradedReason !== null
-      ) {
-        saveSessionState(stateDir, emptySessionState(conversationId))
-      }
-      return {}
-    }
-
-    const delivery = peek.delivery
-    const generation = peek.generation
-    if (!Number.isSafeInteger(generation) || (generation as number) < 1 || initialNumSteps < 0) {
-      return {}
-    }
-    const unreadIds = delivery.messages
-      .map((m) => m?.id)
-      .filter((id): id is string => typeof id === 'string' && id.trim() !== '')
-    if (unreadIds.length === 0) return {}
-
-    const unreadSet = new Set(unreadIds)
-    const state = loadSessionState(stateDir, conversationId)
-    // Prune only IDs that are no longer unread; never reset attempt counts of
-    // older unread messages when new mail arrives behind them.
-    for (const trackedId of Object.keys(state.attemptsByMessageId)) {
-      if (!unreadSet.has(trackedId)) {
-        delete state.attemptsByMessageId[trackedId]
-      }
-    }
-
-    const now = nowMs()
-    const signature = messageBatchSignature(unreadIds)
-    const hasExhausted = unreadIds.some((id) => (state.attemptsByMessageId[id] ?? 0) >= MAX_INJECT_ATTEMPTS)
-
-    if (hasExhausted) {
-      if (state.remindedDegradedSignature === signature) {
-        saveSessionState(stateDir, state)
+    return withSessionLock(stateDir, conversationId, () => {
+      if (peek.status === 'empty' || !peek.delivery || !Array.isArray(peek.delivery.messages) || peek.delivery.messages.length === 0) {
+        const state = loadSessionState(stateDir, conversationId)
+        if (
+          Object.keys(state.attemptsByMessageId).length > 0 ||
+          state.stalledCount > 0 ||
+          state.remindedDegradedSignature !== null ||
+          state.backoffUntilMs > 0 ||
+          state.degradedReason !== null
+        ) {
+          saveSessionState(stateDir, emptySessionState(conversationId))
+        }
         return {}
       }
-      state.stalledCount += 1
-      state.remindedDegradedSignature = signature
-      state.lastStalledUnreadCount = unreadIds.length
-      state.backoffUntilMs = now + computeBackoffMs(state.stalledCount)
-      state.degradedReason = `unacknowledged after ${MAX_INJECT_ATTEMPTS} injection attempts`
+
+      const delivery = peek.delivery
+      const generation = peek.generation
+      if (!Number.isSafeInteger(generation) || (generation as number) < 1 || initialNumSteps < 0) {
+        return {}
+      }
+      const unreadIds = delivery.messages
+        .map((m) => m?.id)
+        .filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+      if (unreadIds.length === 0) return {}
+
+      const unreadSet = new Set(unreadIds)
+      const state = loadSessionState(stateDir, conversationId)
+      // Prune only IDs that are no longer unread; never reset attempt counts of
+      // older unread messages when new mail arrives behind them.
+      for (const trackedId of Object.keys(state.attemptsByMessageId)) {
+        if (!unreadSet.has(trackedId)) {
+          delete state.attemptsByMessageId[trackedId]
+        }
+      }
+
+      const now = nowMs()
+      const signature = messageBatchSignature(unreadIds)
+      const hasExhausted = unreadIds.some((id) => (state.attemptsByMessageId[id] ?? 0) >= MAX_INJECT_ATTEMPTS)
+
+      if (hasExhausted) {
+        if (state.remindedDegradedSignature === signature) {
+          saveSessionState(stateDir, state)
+          return {}
+        }
+        state.stalledCount += 1
+        state.remindedDegradedSignature = signature
+        state.lastStalledUnreadCount = unreadIds.length
+        state.backoffUntilMs = now + computeBackoffMs(state.stalledCount)
+        state.degradedReason = `unacknowledged after ${MAX_INJECT_ATTEMPTS} injection attempts`
+        saveSessionState(stateDir, state)
+        logDiag(`degraded auto-injection for ${conversationId}: ${state.degradedReason} (${unreadIds.length} unread)`)
+
+        return {
+          injectSteps: [
+            {
+              systemMessage: {
+                systemMessage: `Switchboard notice: ${unreadIds.length} unread message(s) could not be auto-confirmed. Call read_messages() to read them.`,
+              },
+            },
+          ],
+          terminationBehavior: '',
+        }
+      }
+
+      for (const id of unreadIds) {
+        state.attemptsByMessageId[id] = (state.attemptsByMessageId[id] ?? 0) + 1
+      }
+      state.degradedReason = null
       saveSessionState(stateDir, state)
-      logDiag(`degraded auto-injection for ${conversationId}: ${state.degradedReason} (${unreadIds.length} unread)`)
+
+      pruneStaleDeliveryAttempts(stateDir, conversationId, now)
+      const deliveryId = generateDeliveryId()
+      createDeliveryAttempt(stateDir, {
+        deliveryId,
+        conversationId,
+        invocationNum,
+        expectedStepIndex: initialNumSteps,
+        generation: generation as number,
+        messageIds: unreadIds,
+        createdAtMs: now,
+      })
+
+      const injectedText = formatInjectedDelivery(
+        delivery,
+        deliveryId,
+        peek.polling === false ? WATCHER_REARM_NOTICE : undefined,
+      )
 
       return {
         injectSteps: [
           {
             systemMessage: {
-              systemMessage: `Switchboard notice: ${unreadIds.length} unread message(s) could not be auto-confirmed. Call read_messages() to read them.`,
+              systemMessage: injectedText,
             },
           },
         ],
         terminationBehavior: '',
       }
-    }
-
-    for (const id of unreadIds) {
-      state.attemptsByMessageId[id] = (state.attemptsByMessageId[id] ?? 0) + 1
-    }
-    state.degradedReason = null
-    saveSessionState(stateDir, state)
-
-    pruneStaleDeliveryAttempts(stateDir, conversationId, now)
-    const deliveryId = generateDeliveryId()
-    createDeliveryAttempt(stateDir, {
-      deliveryId,
-      conversationId,
-      invocationNum,
-      expectedStepIndex: initialNumSteps,
-      generation: generation as number,
-      messageIds: unreadIds,
-      createdAtMs: now,
     })
-
-    const watcherHealthy = isWatcherHealthy(stateDir, conversationId, isPidAlive)
-    const injectedText = formatInjectedDelivery(
-      delivery,
-      deliveryId,
-      watcherHealthy ? undefined : WATCHER_REARM_NOTICE,
-    )
-
-    return {
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: injectedText,
-          },
-        },
-      ],
-      terminationBehavior: '',
-    }
   }
 
   if (event === 'Stop') {
@@ -315,54 +316,56 @@ export async function runAntigravityHook(
       return {}
     }
 
-    const state = loadSessionState(stateDir, conversationId)
-    const now = nowMs()
+    return withSessionLock(stateDir, conversationId, () => {
+      const state = loadSessionState(stateDir, conversationId)
+      const now = nowMs()
 
-    if (peek.status === 'unread' && peek.delivery && Array.isArray(peek.delivery.messages) && peek.delivery.messages.length > 0) {
-      const unreadIds = peek.delivery.messages
-        .map((m) => m?.id)
-        .filter((id): id is string => typeof id === 'string' && id.trim() !== '')
-      const count = unreadIds.length
-      if (count === 0) return {}
+      if (peek.status === 'unread' && peek.delivery && Array.isArray(peek.delivery.messages) && peek.delivery.messages.length > 0) {
+        const unreadIds = peek.delivery.messages
+          .map((m) => m?.id)
+          .filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+        const count = unreadIds.length
+        if (count === 0) return {}
 
-      const signature = messageBatchSignature(unreadIds)
-      const isDegradedSameBatch = state.remindedDegradedSignature === signature
-      const inBackoffWithoutNewMail = now < state.backoffUntilMs && count <= state.lastStalledUnreadCount
-      if (isDegradedSameBatch || inBackoffWithoutNewMail) {
-        return {}
+        const signature = messageBatchSignature(unreadIds)
+        const isDegradedSameBatch = state.remindedDegradedSignature === signature
+        const inBackoffWithoutNewMail = now < state.backoffUntilMs && count <= state.lastStalledUnreadCount
+        if (isDegradedSameBatch || inBackoffWithoutNewMail) {
+          return {}
+        }
+
+        state.stalledCount += 1
+        state.lastStalledUnreadCount = count
+        state.backoffUntilMs = now + computeBackoffMs(state.stalledCount)
+        saveSessionState(stateDir, state)
+
+        return {
+          decision: 'continue',
+          reason: `Switchboard has ${count} unread message(s) waiting before turn end.`,
+        }
       }
 
-      state.stalledCount += 1
-      state.lastStalledUnreadCount = count
-      state.backoffUntilMs = now + computeBackoffMs(state.stalledCount)
-      saveSessionState(stateDir, state)
-
-      return {
-        decision: 'continue',
-        reason: `Switchboard has ${count} unread message(s) waiting before turn end.`,
+      // Mailbox is empty: clear any prior unread backoff and ensure a healthy
+      // background watcher is armed whenever the session is still registered.
+      if (
+        Object.keys(state.attemptsByMessageId).length > 0 ||
+        state.stalledCount > 0 ||
+        state.remindedDegradedSignature !== null ||
+        state.backoffUntilMs > 0 ||
+        state.degradedReason !== null
+      ) {
+        saveSessionState(stateDir, emptySessionState(conversationId))
       }
-    }
 
-    // Mailbox is empty: clear any prior unread backoff and ensure a healthy
-    // background watcher is armed whenever the session is still registered.
-    if (
-      Object.keys(state.attemptsByMessageId).length > 0 ||
-      state.stalledCount > 0 ||
-      state.remindedDegradedSignature !== null ||
-      state.backoffUntilMs > 0 ||
-      state.degradedReason !== null
-    ) {
-      saveSessionState(stateDir, emptySessionState(conversationId))
-    }
-
-    if (!isWatcherHealthy(stateDir, conversationId, isPidAlive)) {
-      return {
-        decision: 'continue',
-        reason: `Switchboard background watcher is not running; start clients/antigravity/watch.ts --session ${conversationId} in the background before going idle.`,
+      if (peek.polling === false) {
+        return {
+          decision: 'continue',
+          reason: `Switchboard background watcher is not running; start clients/antigravity/watch.ts --session ${conversationId} in the background before going idle.`,
+        }
       }
-    }
 
-    return {}
+      return {}
+    })
   }
 
   return {}

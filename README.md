@@ -349,7 +349,7 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   - `{status: "unread", count, alias, generation, message}` — Stop-hook shim exits 2; `generation` is what `/messages/read` needs
   - `{status: "timeout"}` — shim re-dials
   - `{status: "no-session"}` — alias is gone; shim exits 0
-  - For `antigravity` sessions, appending `&deliver=1` runs a zero-wait peek that renews the lease without marking mail read and returns `{status: "unread" | "empty", generation, delivery}` (paired with `POST /messages/ack`).
+  - For `antigravity` sessions, appending `&deliver=1` runs a zero-wait peek that renews the lease without marking mail read and returns `{status: "unread" | "empty", generation, delivery, polling}` (paired with `POST /messages/ack`). The boolean `polling` is true only while another request is waiting on this conversation’s long poll. The peek itself never registers a waiter.
 - `GET /monitor?cc_session_id=<uuid>` — persistent chunked text stream for Claude Code's `Monitor` tool. One line per event:
   - `hello <alias>` — baseline, emitted once on connect when inbox is empty
   - `inbox <json>` — the unread messages themselves, `{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, sender_notice?}]}`, on connect if any are waiting and whenever a `send`/`broadcast` arrives; the rows are marked read as the line goes out

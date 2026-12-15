@@ -23,6 +23,8 @@ import {
   defaultIsPidAlive,
   defaultStateDir,
   loadSessionState,
+  ownsWatcherLock,
+  withSessionLock,
   releaseWatcherLockIfOwned,
   saveSessionState,
 } from './state'
@@ -32,19 +34,17 @@ export interface WatchRuntimeOptions {
   daemonUrl?: string
   stateDir?: string
   segmentTimeoutS?: number
-  pid?: number
   fetchImpl?: typeof fetch
   nowMs?: () => number
   sleepMs?: (ms: number) => Promise<void>
   isPidAlive?: (pid: number) => boolean
-  killPid?: (pid: number) => void
   isParentAlive?: () => boolean
   onStdout?: (line: string) => void
 }
 
 export interface WatchRunResult {
   exitCode: 0
-  reason: 'unread' | 'no-session' | 'parent-gone' | 'invalid-context'
+  reason: 'unread' | 'no-session' | 'parent-gone' | 'invalid-context' | 'superseded'
   unreadCount?: number
 }
 
@@ -157,10 +157,15 @@ export async function runAntigravityWatch(opts: WatchRuntimeOptions = {}): Promi
     return () => (ancestorPid <= 0 ? true : isPidAlive(ancestorPid))
   })()
 
-  const lock = acquireWatcherLock(stateDir, conversationId, {
-    pid: opts.pid,
-    isPidAlive,
-    killPid: opts.killPid,
+  const token = acquireWatcherLock(stateDir, conversationId)
+  const ownsLock = () => ownsWatcherLock(stateDir, conversationId, token)
+  const superseded = new AbortController()
+  const monitor = setInterval(() => {
+    if (!ownsLock()) superseded.abort()
+  }, 250)
+  const stillActive = () => !superseded.signal.aborted && isParentAlive()
+  const stopped = (): WatchRunResult => ({
+    exitCode: 0, reason: ownsLock() ? 'parent-gone' : 'superseded',
   })
 
   const retryBaseMs = 3_000
@@ -169,8 +174,8 @@ export async function runAntigravityWatch(opts: WatchRuntimeOptions = {}): Promi
 
   try {
     while (true) {
-      if (!isParentAlive()) {
-        return { exitCode: 0, reason: 'parent-gone' }
+      if (!ownsLock() || !stillActive()) {
+        return stopped()
       }
 
       const pollUrl =
@@ -181,7 +186,7 @@ export async function runAntigravityWatch(opts: WatchRuntimeOptions = {}): Promi
       let body: Record<string, unknown> | null = null
       try {
         const resp = await fetchImpl(pollUrl, {
-          signal: AbortSignal.timeout((segmentTimeoutS + 10) * 1_000),
+          signal: AbortSignal.any([superseded.signal, AbortSignal.timeout((segmentTimeoutS + 10) * 1_000)]),
         })
         if (resp.ok) {
           const parsed = await resp.json()
@@ -193,11 +198,12 @@ export async function runAntigravityWatch(opts: WatchRuntimeOptions = {}): Promi
         body = null
       }
 
+      if (!ownsLock()) return stopped()
       if (!body || typeof body.status !== 'string') {
         consecutiveErrors += 1
         const waitMs = Math.min(retryBaseMs * consecutiveErrors, maxRetryBackoffMs)
-        const alive = await sleepInSlices(waitMs, isParentAlive, sleepMs)
-        if (!alive) return { exitCode: 0, reason: 'parent-gone' }
+        const alive = await sleepInSlices(waitMs, stillActive, sleepMs)
+        if (!alive) return stopped()
         continue
       }
 
@@ -218,32 +224,35 @@ export async function runAntigravityWatch(opts: WatchRuntimeOptions = {}): Promi
 
         // Honor shared cross-turn/watcher backoff when an unread batch made no
         // read progress on previous wakes and no new mail arrived on top of it.
-        const state = loadSessionState(stateDir, conversationId)
-        const now = nowMs()
-        if (now < state.backoffUntilMs && count <= state.lastStalledUnreadCount) {
-          const alive = await sleepInSlices(state.backoffUntilMs - now, isParentAlive, sleepMs)
-          if (!alive) return { exitCode: 0, reason: 'parent-gone' }
-          continue
-        }
+        const delay = withSessionLock(stateDir, conversationId, () => {
+          if (!ownsLock()) return 0
+          const state = loadSessionState(stateDir, conversationId)
+          const now = nowMs()
+          if (now < state.backoffUntilMs && count <= state.lastStalledUnreadCount) {
+            return state.backoffUntilMs - now
+          }
 
-        state.stalledCount += 1
-        state.lastStalledUnreadCount = count
-        state.backoffUntilMs = now + computeBackoffMs(state.stalledCount)
-        saveSessionState(stateDir, state)
-
-        // Fixed output only: never echo server `alias` or `message` into `<SYSTEM_MESSAGE>`.
-        emitStdout(`SWITCHBOARD INBOX: ${count} unread message(s) waiting.`)
-        return { exitCode: 0, reason: 'unread', unreadCount: count }
+          state.stalledCount += 1
+          state.lastStalledUnreadCount = count
+          state.backoffUntilMs = now + computeBackoffMs(state.stalledCount)
+          saveSessionState(stateDir, state)
+          emitStdout(`SWITCHBOARD INBOX: ${count} unread message(s) waiting.`)
+          return null
+        })
+        if (delay === null) return { exitCode: 0, reason: 'unread', unreadCount: count }
+        if (!delay || !await sleepInSlices(delay, stillActive, sleepMs)) return stopped()
+        continue
       }
 
       // Unexpected status string: back off conservatively rather than dropping offline.
       consecutiveErrors += 1
       const waitMs = Math.min(retryBaseMs * consecutiveErrors, maxRetryBackoffMs)
-      const alive = await sleepInSlices(waitMs, isParentAlive, sleepMs)
-      if (!alive) return { exitCode: 0, reason: 'parent-gone' }
+      const alive = await sleepInSlices(waitMs, stillActive, sleepMs)
+      if (!alive) return stopped()
     }
   } finally {
-    releaseWatcherLockIfOwned(stateDir, conversationId, lock.token)
+    clearInterval(monitor)
+    releaseWatcherLockIfOwned(stateDir, conversationId, token)
   }
 }
 

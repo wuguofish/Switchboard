@@ -1,4 +1,4 @@
-# poller-shim.ps1 — Stop-hook shim that replaces `bun poller.ts`.
+﻿# poller-shim.ps1 — Stop-hook shim that replaces `bun poller.ts`.
 #
 # Reads Claude Code's Stop-hook stdin JSON, extracts the session_id, then
 # long-polls the switchboard daemon's /poll endpoint. Exits 2 with a
@@ -72,25 +72,37 @@ function Find-ClaudePid {
 $claudePid = Find-ClaudePid
 Log-Shim "claude_pid=$claudePid cc=$ccSessionId stop_hook_active=$($payload.stop_hook_active)"
 
-# 2b. Supersede any older shim for the same cc_session_id. Every Stop hook
-#     fires a fresh shim; without this the old long-poll keeps running
-#     alongside the new one and shims pile up (one per turn × every session
-#     on this workspace). A tiny lock file in the state dir records the
-#     current shim pid — the new shim reads it, kills the old one if still
-#     alive, then writes its own pid.
+# 2b. Publish a complete token by same-directory rename. A lock left by an
+# older version may contain a PID; its contents are never used as a target.
+# Leave the token in place on exit so cleanup cannot unlink a successor.
 $lockPath = "$stateDir/switchboard-shim-$ccSessionId.lock"
-if (Test-Path -LiteralPath $lockPath) {
-    try {
-        $oldPid = [int](Get-Content -LiteralPath $lockPath -ErrorAction Stop | Select-Object -First 1).Trim()
-        if ($oldPid -gt 0 -and $oldPid -ne $PID -and (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {
-            Log-Shim "superseding old shim pid=$oldPid"
-            Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue
-        }
-    } catch {}
-}
+$token = [Guid]::NewGuid().ToString('N')
+$tempLock = "$lockPath.$token.tmp"
 try {
-    Set-Content -LiteralPath $lockPath -Value $PID -Encoding ascii -ErrorAction SilentlyContinue
-} catch {}
+    [IO.File]::WriteAllText($tempLock, $token)
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            if ([IO.File]::Exists($lockPath)) {
+                # PowerShell 5.1 converts a null string argument to an empty
+                # path. NullString passes a real null for the optional backup.
+                [IO.File]::Replace($tempLock, $lockPath, [NullString]::Value)
+            } else {
+                [IO.File]::Move($tempLock, $lockPath)
+            }
+            break
+        } catch [IO.IOException] {
+            if ($attempt -ge 20) { throw }
+            Start-Sleep -Milliseconds 25
+        }
+    }
+} finally {
+    [IO.File]::Delete($tempLock)
+}
+
+function Test-OwnsLock {
+    try { return [IO.File]::ReadAllText($lockPath) -ceq $token }
+    catch [IO.FileNotFoundException] { return $false }
+}
 
 function Test-ParentAlive {
     if ($claudePid -le 0) {
@@ -117,12 +129,14 @@ $maxBackoffS = 30
 $curFail = 0
 
 while ($true) {
+    if (-not (Test-OwnsLock)) { exit 0 }
     if (-not (Test-ParentAlive)) { Log-Shim "exit 0: claude_pid $claudePid gone"; exit 0 }
 
     $pollUrl = "$daemonUrl/poll?cc_session_id=$ccSessionId&timeout_s=$segmentTimeoutS"
     # -s silent, -S show errors on stderr, -f fail on 4xx/5xx.
     $raw = & curl.exe -s -S -f --max-time $curlMaxTimeS $pollUrl 2>$null
     $curlExit = $LASTEXITCODE
+    if (-not (Test-OwnsLock)) { exit 0 }
 
     if ($curlExit -ne 0 -or -not $raw) {
         # Transient failure: daemon restarting, connection refused, 5xx,
@@ -148,9 +162,18 @@ while ($true) {
 
     switch ($resp.status) {
         'unread' {
-            Log-Shim "exit 2: unread $($resp.count)"
-            if ($resp.message) { Write-Output $resp.message }
-            exit 2
+            # Hold a read handle without delete sharing while publishing the
+            # wake. A concurrent claimant retries its rename after disposal.
+            try { $reader = [IO.File]::OpenText($lockPath) }
+            catch [IO.FileNotFoundException] { exit 0 }
+            try {
+                if ($reader.ReadToEnd() -cne $token) { exit 0 }
+                Log-Shim "exit 2: unread $($resp.count)"
+                if ($resp.message) { Write-Output $resp.message }
+                exit 2
+            } finally {
+                $reader.Dispose()
+            }
         }
         'no-session' {
             # Session never registered or was explicitly released.

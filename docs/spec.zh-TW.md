@@ -504,7 +504,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 - 每次呼叫都更新 `last_activity`。`last_seen_at` 只在兩種情況更新：請求有帶 `owner_token`，或列上本來就沒有 `owner_token`。沒帶 token 的請求去等一個有擁有者的列時不會續 lease，避免替補的程式讓擁有者看起來還在線。
 - 等待結束後會重新檢查列還在不在、擁有權有沒有變，再決定回什麼。
-- **零等待取信模式（`deliver=1`）**：僅接受 `client_kind=antigravity`，且不得帶 `owner_token` 或 `generation`（其他 `deliver` 值、其他種類或附帶擁有者參數皆回 400 JSON）。找不到啟用中且有名字的列時回 `{status: "no-session"}`。通過時更新 `last_seen_at` 與 `last_activity`，**不等待也不標已讀**，直接回傳 `{status: "unread" | "empty", generation, delivery}`（有未讀信時 `delivery` 格式同 3-5 的 `InboxDelivery`，沒有時為 `null`）。本機任何能連上 `127.0.0.1` 且知道該 `conversationId` 的程式皆可讀取（與 `/monitor` 相同本機信任邊界）。
+- **零等待取信模式（`deliver=1`）**：僅接受 `client_kind=antigravity`，且不得帶 `owner_token` 或 `generation`（其他 `deliver` 值、其他種類或附帶擁有者參數皆回 400 JSON）。找不到啟用中且有名字的列時回 `{status: "no-session"}`。通過時更新 `last_seen_at` 與 `last_activity`，**不等待也不標已讀**，直接回傳 `{status: "unread" | "empty", generation, delivery, polling}`（有未讀信時 `delivery` 格式同 3-5 的 `InboxDelivery`，沒有時為 `null`）。本機任何能連上 `127.0.0.1` 且知道該 `conversationId` 的程式皆可讀取（與 `/monitor` 相同本機信任邊界）。布林值 `polling` 表示同一個 `antigravity` 對話當下是否有長輪詢在等信。`deliver=1` 本身不登記 waiter，續租也不會使這個欄位變成 true。
 
 #### 3-5. `GET /monitor`
 
