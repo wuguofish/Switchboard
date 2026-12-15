@@ -34,6 +34,7 @@ import { connectOpencodeService, opencodeTitleAsName, type OpencodeServer } from
 import { defaultSessionsDir } from './inbox-socket'
 import type { BroadcastScope, ClientKind, MessageRow, SessionRow } from './types'
 import { isSessionOnline } from './online'
+import { handleRecentMailPage } from './ui-messages'
 
 export interface ServerHandle {
   stop(): Promise<void>
@@ -2248,6 +2249,10 @@ export async function startServer(opts: {
       if (url.pathname === '/sessions') {
         if (req.method !== 'GET') return new Response('Method Not Allowed', { status: 405 })
         return Response.json({ sessions: onlineSessionsPublic() })
+      }
+
+      if (url.pathname === '/ui/messages') {
+        return handleRecentMailPage(req, db)
       }
 
       if (url.pathname !== '/mcp') {
