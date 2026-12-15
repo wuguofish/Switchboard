@@ -73,17 +73,21 @@ export function formatInjectedDelivery(
  * Scans the entire file so duplicate records at the same `step_index` (either
  * valid-then-invalid or invalid-then-valid) are always rejected.
  *
- * Step position rule (verified on `cli-1.5.30`):
- *   - On normal user turns, `Stop` continuations, and `invocationNum > 0` turns,
- *     the host writes the `PreInvocation` injection directly at `expectedStepIndex`.
- *   - On background-task wake turns, `initialNumSteps` is captured just before
- *     the host appends the background completion step (`source: "SYSTEM"`), so
- *     the host completion step occupies `expectedStepIndex` and our `SYSTEM_SDK`
- *     injection lands immediately after any contiguous `source: "SYSTEM"` steps
- *     at the start of `[expectedStepIndex, firstModelStepIndex)`.
- *   - Scanning stops treating steps as candidates once any non-`SYSTEM` step
- *     (such as `USER_EXPLICIT` or `MODEL`) precedes them, so a late `PostInvocation`
- *     can never cross into a subsequent invocation.
+ * Step position rule:
+ *   - Observed on `cli-1.5.30` across all live injection routes — normal user
+ *     turns, background-task wake turns (where `SYSTEM_SDK` lands at
+ *     `expectedStepIndex` and the background completion `source: "SYSTEM"` step
+ *     follows at `expectedStepIndex + 1`), `Stop` continuations (where `Stop`'s
+ *     `source: "SYSTEM"` step was already flushed at `expectedStepIndex - 1`),
+ *     and post-tool `invocationNum > 0` turns — the host writes our
+ *     `PreInvocation` `SYSTEM_SDK` injection directly at `expectedStepIndex`
+ *     (`initialNumSteps`).
+ *   - Defensive tolerance (future-proofing, not observed on `cli-1.5.30`):
+ *     contiguous host `source: "SYSTEM"` steps at `[expectedStepIndex, matchedStepIndex)`
+ *     are permitted in case a future `agy` release or concurrent system event
+ *     flushes a `SYSTEM` step ahead of `SYSTEM_SDK`. Any non-`SYSTEM` step
+ *     (such as `USER_EXPLICIT` or `MODEL`) preceding `matchedStepIndex` is
+ *     rejected so a late `PostInvocation` can never cross into a later invocation.
  */
 export function isDeliveryAdoptedInTranscript(
   transcriptPath: string | null | undefined,
@@ -142,8 +146,8 @@ export function isDeliveryAdoptedInTranscript(
   if (markerMatchCount !== 1 || matchedStepIndex === null) return false
 
   // Every step from expectedStepIndex..matchedStepIndex must appear uniquely
-  // (exactly 1 line per step_index), and any step preceding matchedStepIndex
-  // must be a host `source: "SYSTEM"` event (e.g. background task wakeup notice).
+  // (exactly 1 line per step_index). On cli-1.5.30 matchedStepIndex === expectedStepIndex;
+  // allowing s < matchedStepIndex when source === 'SYSTEM' is defensive tolerance only.
   for (let s = expectedStepIndex; s <= matchedStepIndex; s++) {
     const bucket = recordsByStep.get(s)
     if (!bucket || bucket.length !== 1) return false

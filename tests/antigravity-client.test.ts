@@ -146,8 +146,9 @@ test('cli-1.5.30 verbatim transcript fixture verifies step_index, background wak
   // Verbatim recorded fixture: Stop continuation wrote SYSTEM at step 2, PreInvocation (initialNumSteps=3) wrote SYSTEM_SDK at step 3.
   expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 3, 'live-route-B-001')).toBe(true)
 
-  // Background wakeup case: if initialNumSteps was 2 just before host wrote `source: "SYSTEM"` at step 2,
-  // our `SYSTEM_SDK` injection at step 3 immediately follows that `SYSTEM` step and is accepted!
+  // Defensive tolerance (not observed on cli-1.5.30, where even background-task wakeups write
+  // SYSTEM_SDK at initialNumSteps and SYSTEM at initialNumSteps + 1): if a future host version
+  // flushes a `source: "SYSTEM"` step at expectedStepIndex ahead of `SYSTEM_SDK`, accept it.
   expect(isDeliveryAdoptedInTranscript(FIXTURE_TRANSCRIPT, 2, 'live-route-B-001')).toBe(true)
 
   // Non-SYSTEM steps (step 0 USER_EXPLICIT, step 1 MODEL) between expectedStepIndex and step 3 MUST be rejected.
