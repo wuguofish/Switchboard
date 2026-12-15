@@ -20,6 +20,8 @@ export interface FakeCodexAppServer {
   missingThreads: Set<string>
   /** Thread id → the name Codex has for it. A thread without an entry has no name. */
   threadNames: Map<string, string>
+  /** Thread ids thread/loaded/list reports, two to a page. */
+  loadedThreads: string[]
   /** Names a thread and announces it to every connection, as thread/name/set does. */
   renameThread(threadId: string, name: string): void
   /** When set, the next turn/start is refused with this message. */
@@ -41,6 +43,7 @@ export function startFakeCodexAppServer(port: number): FakeCodexAppServer {
     requests: [],
     missingThreads: new Set(),
     threadNames: new Map(),
+    loadedThreads: [],
     renameThread(threadId, name) {
       fake.threadNames.set(threadId, name)
       for (const socket of sockets) {
@@ -96,6 +99,11 @@ export function startFakeCodexAppServer(port: number): FakeCodexAppServer {
           return fake.missingThreads.has(params.threadId)
             ? fail(-32600, `no rollout found for thread id ${params.threadId}`)
             : ok({ thread: { id: params.threadId } })
+        }
+        if (method === 'thread/loaded/list') {
+          const start = Number(params.cursor ?? 0)
+          const next = start + 2
+          return ok({ data: fake.loadedThreads.slice(start, next), nextCursor: next < fake.loadedThreads.length ? String(next) : null })
         }
         if (method === 'thread/read') {
           return fake.missingThreads.has(params.threadId)

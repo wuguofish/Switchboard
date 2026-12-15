@@ -90,7 +90,7 @@ codex --remote ws://127.0.0.1:45888
 
 - **名字**：thread 有名稱時，名字就是 thread 的名稱（daemon 設了 `SWITCHBOARD_CODEX_WS_URL` 才會去讀），改 thread 的名稱就會跟著變。thread 沒有名稱時用註冊時報的 `role`，這時可以用 `set_alias` 改。
 - **閒置**：沒有人在用的 thread，Codex 約一分鐘後會把它卸載，MCP 連線跟著關閉。這時那一列不會被釋放，別人寄信給這個名字仍然找得到，daemon 會把 thread 接回來開新的一輪。閒置期間 `list_sessions` 不會列出它。
-- **釋放**：Codex 自己呼叫 `unregister`，或 24 小時沒有任何動作（跟其他同伴相同的清理規則）。
+- **釋放**：Codex 自己呼叫 `unregister`，或 24 小時沒有任何動作（跟其他同伴相同的清理規則）。thread 還有人開著（終端機的 `codex --remote`、桌面版）時不算：只要 Codex app-server 說它還載入著，名字就留著，所以平常開著的那條 thread 可以一直收信。
 - **一輪進行中又有信**：照樣送進去，Codex 會把它當成新的使用者訊息插進進行中的那一輪。
 - **Codex 桌面版開著時**：桌面版開過的 thread 由它那支程式握著，daemon 叫不醒（Codex 回 `already has an active writer`）。這種 thread 仍然可以自己註冊、寄信、讀信；桌面版結束後就叫得醒。
 - **叫不醒時**：信留在信箱，寄件人看到 `delivered_notification` 為 `false`。Codex 下次註冊後用 `read_messages` 讀得到。

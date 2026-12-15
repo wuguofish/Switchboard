@@ -406,6 +406,7 @@ generation/identity 驗證身分、讀取並標記自己未讀訊息的途徑。
 
 - 已讀訊息 7 天後自動刪除。
 - `set_status` 設的狀態，在它的 alias 最後一次被 active session 持有之後 7 天刪除。所以狀態比設定它的 session 活得久，接手同一個名字的人讀得到。session 離線、daemon 重啟都不會清掉它。
+- 還有人開著的 Codex thread（終端機、桌面版）閒置再久名字都留著：巡檢會問 Codex app-server 哪些 thread 還載入著，那幾列不釋放。
 - lease 過期超過 24 小時的 session（沒 MCP 連線、沒 polling、沒續租）由保留巡檢
   （每 2 小時一次）補蓋 released_at、讓出 alias。crash 且沒觸發 `transport.onclose` 的
   session 因此最長可能占用 alias 約 26 小時；同一 identity 隨時可透過冪等重新註冊立即取回自己的列。

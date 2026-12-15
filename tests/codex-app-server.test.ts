@@ -132,3 +132,17 @@ test('opening a ws+unix address leaves the current directory where it was', asyn
   socket.onerror = () => {}
   socket.close()
 })
+
+test('lists every loaded thread across pages, and null when the server cannot be asked', async () => {
+  fake.loadedThreads = ['thread-1', 'thread-2', 'thread-3']
+
+  expect(await codex.loadedThreadIds()).toEqual(['thread-1', 'thread-2', 'thread-3'])
+  expect(fake.requests).toEqual([
+    { method: 'thread/loaded/list', params: {} },
+    { method: 'thread/loaded/list', params: { cursor: '2' } },
+  ])
+
+  fake.stop()
+  codex.stop()
+  expect(await codex.loadedThreadIds()).toBeNull()
+})

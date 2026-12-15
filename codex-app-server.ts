@@ -34,6 +34,12 @@ export interface CodexAppServer {
    * app-server cannot be asked. Reading it does not load the thread.
    */
   threadName(threadId: string): Promise<string | null>
+  /**
+   * Ids of the threads the app-server holds in memory: those some client (a
+   * terminal, the desktop app, a turn in progress) is subscribed to. Null when
+   * the app-server cannot be asked.
+   */
+  loadedThreadIds(): Promise<string[] | null>
   /** Gives up a thread no turn will complete on, e.g. one whose first turn was refused. */
   releaseThread(threadId: string): void
   stop(): void
@@ -243,6 +249,23 @@ export function connectCodexAppServer(
         const result = await request('thread/read', { threadId })
         const name = result?.thread?.name
         return typeof name === 'string' && name.trim() !== '' ? name.trim() : null
+      } catch {
+        return null
+      }
+    },
+
+    async loadedThreadIds() {
+      try {
+        await ensureConnected()
+        const ids: string[] = []
+        let cursor: string | null = null
+        do {
+          const page: any = await request('thread/loaded/list', cursor === null ? {} : { cursor })
+          if (!Array.isArray(page?.data)) return null
+          ids.push(...page.data.filter((id: unknown): id is string => typeof id === 'string'))
+          cursor = typeof page.nextCursor === 'string' ? page.nextCursor : null
+        } while (cursor !== null)
+        return ids
       } catch {
         return null
       }

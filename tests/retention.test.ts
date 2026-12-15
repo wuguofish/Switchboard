@@ -1,7 +1,7 @@
 import { test, expect } from 'bun:test'
-import { openDatabase, createSession, findSessionByAlias, releaseSession, releaseStaleActiveSessions, setSessionStatus, listSessionStatuses } from '../db'
+import { openDatabase, createClientSession, createSession, listAllSessions, findSessionByAlias, releaseSession, releaseStaleActiveSessions, setSessionStatus, listSessionStatuses } from '../db'
 import { ConnectionRegistry } from '../connections'
-import { startRetentionLoop } from '../retention'
+import { codexRowsHeldOpen, startRetentionLoop } from '../retention'
 
 test('retention sessionsTick releases sessions whose lease expired over 24 hours ago', () => {
   const db = openDatabase(':memory:')
@@ -109,4 +109,59 @@ test('retention stop() cancels timers so the loop does not keep the event loop a
   // teardown; we just assert the call doesn't throw.
   expect(() => handle.stop()).not.toThrow()
   db.close()
+})
+
+function agedCodexRow(db: ReturnType<typeof openDatabase>, alias: string, threadId: string): string {
+  const id = createClientSession(db, { alias, client_kind: 'codex', client_session_id: threadId })
+  const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60_000).toISOString()
+  db.query('UPDATE sessions SET last_activity = ?, last_seen_at = ? WHERE id = ?').run(twoDaysAgo, twoDaysAgo, id)
+  return id
+}
+
+test('a Codex row counts as held open only while its thread is loaded', () => {
+  const db = openDatabase(':memory:')
+  try {
+    const open = agedCodexRow(db, 'resident', 'thread-open')
+    const closed = agedCodexRow(db, 'one-off', 'thread-closed')
+    const released = agedCodexRow(db, 'left', 'thread-left')
+    releaseSession(db, released)
+    createSession(db, { alias: 'claude' })
+
+    expect(codexRowsHeldOpen(listAllSessions(db), ['thread-open', 'thread-left', 'unrelated'])).toEqual([open])
+    expect(codexRowsHeldOpen(listAllSessions(db), [])).toEqual([])
+    // The app-server could not be asked: nothing says a thread is closed.
+    expect(codexRowsHeldOpen(listAllSessions(db), null)).toEqual([open, closed])
+  } finally {
+    db.close()
+  }
+})
+
+test('the stale sweep keeps a row something else holds open and releases the rest', async () => {
+  const db = openDatabase(':memory:')
+  const open = agedCodexRow(db, 'resident', 'thread-open')
+  agedCodexRow(db, 'one-off', 'thread-closed')
+
+  const handle = startRetentionLoop(db, new ConnectionRegistry(), { heldOpenElsewhere: async () => [open] })
+  try {
+    await Bun.sleep(10)
+    expect(findSessionByAlias(db, 'resident')?.id).toBe(open)
+    expect(findSessionByAlias(db, 'one-off')).toBeNull()
+  } finally {
+    handle.stop()
+    db.close()
+  }
+})
+
+test('the stale sweep releases nothing when it cannot learn which rows are held open', async () => {
+  const db = openDatabase(':memory:')
+  agedCodexRow(db, 'resident', 'thread-open')
+
+  const handle = startRetentionLoop(db, new ConnectionRegistry(), { heldOpenElsewhere: async () => { throw new Error('unreachable') } })
+  try {
+    await Bun.sleep(10)
+    expect(findSessionByAlias(db, 'resident')).not.toBeNull()
+  } finally {
+    handle.stop()
+    db.close()
+  }
 })

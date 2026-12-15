@@ -458,6 +458,7 @@ consume the inbox without touching SQLite or retriggering on already-read mail.
 
 - Messages marked read are deleted after 7 days.
 - A status set with `set_status` is deleted 7 days after its alias was last held by an active session, so it outlives the session that set it and whoever takes over the name can read it. Going offline and daemon restarts do not clear it.
+- A Codex thread that some client still has open (a terminal, the desktop app) keeps its name however long it sits idle: the sweep asks the Codex app-server which threads are loaded and leaves those rows alone.
 - Sessions whose lease has been stale for over 24 hours — no MCP connection,
   no polling, no lease renewal — are released by the retention sweep (every
   2 hours), freeing their aliases. A crashed session that never fired
