@@ -132,7 +132,7 @@ function recipientsHtml(recipients: MailRecipient[]): string {
   const list = `<ul class="to">${recipients.map(recipientHtml).join('')}</ul>`
   if (recipients.length <= RECIPIENTS_SHOWN_OPEN) return list
   const unread = recipients.filter((recipient) => recipient.read_at === null).length
-  const tally = unread === 0 ? '全部已讀' : `${recipients.length - unread} 位已讀，<span class="unread">${unread} 位未讀</span>`
+  const tally = unread === 0 ? '全部已讀' : `${recipients.length - unread} 位已讀，<strong>${unread} 位未讀</strong>`
   return `<details class="to-fold"><summary>寄給 ${recipients.length} 位：${tally}</summary>${list}</details>`
 }
 

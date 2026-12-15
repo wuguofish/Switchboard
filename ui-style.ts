@@ -154,7 +154,7 @@ article { margin-top: 1.25rem; padding: 1.5rem; }
 .to .read b { color: var(--accent); }
 .to-fold { margin-top: .5rem; font-size: .8125rem; color: var(--muted); }
 .to-fold summary { cursor: pointer; width: fit-content; }
-.to-fold summary .unread { padding: 0; background: none; font-size: inherit; }
+.to-fold summary strong { color: var(--signal); font-weight: 600; }
 .to-fold[open] summary { margin-bottom: .25rem; }
 .md { margin-top: 1rem; padding-top: 1rem; border-top: 1px dashed var(--line); line-height: 1.75; }
 .md :is(h1,h2) { font-size: 1.2rem; }
