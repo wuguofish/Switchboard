@@ -55,7 +55,7 @@ button:hover { filter: brightness(1.12); }
 button.danger { background: var(--signal); }
 input { width: 1.12rem; height: 1.12rem; margin: 0; accent-color: var(--accent); flex: none; }
 .sheet, article, dl, .notice { border: 1px solid var(--line); background: var(--paper); box-shadow: var(--shadow); border-radius: .85rem; }
-.desk { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 2rem; align-items: start; }
+.desk { counter-reset: picked; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 2rem; align-items: start; }
 .write { position: sticky; top: 1rem; }
 .person { display: grid; grid-template-columns: 1fr auto; align-items: start; }
 .person:has(:focus-visible) { outline: .18rem solid var(--signal); outline-offset: -.18rem; }
@@ -67,6 +67,10 @@ input { width: 1.12rem; height: 1.12rem; margin: 0; accent-color: var(--accent);
 .person strong { font-size: .96875rem; font-weight: 700; }
 .mail-head, article header { font-size: 1rem; font-weight: 700; }
 .person:has(:checked), .kinds label:has(:checked) { background: var(--wash); box-shadow: inset .24rem 0 var(--accent); }
+.person:has(:checked) { counter-increment: picked; }
+.tally { margin: .75rem 0 0; font-size: .875rem; color: var(--muted); text-align: right; }
+.tally b { color: var(--accent); font-variant-numeric: tabular-nums; }
+.tally b::before { content: counter(picked); }
 .person a { font-size: .8125rem; text-decoration: none; }
 .person a:hover, .bad { color: var(--signal); }
 .meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; margin-top: .1875rem; font-size: .8125rem; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -132,6 +136,7 @@ article { margin-top: 1.25rem; padding: 1.5rem; }
 @media (orientation: portrait), (max-width: 58rem) {
   .desk { grid-template-columns: 1fr; }
   .write { position: static; }
+  .write .heading { margin-bottom: 1rem; }
 }
 @media (max-width: 44rem) {
   main.wrap { padding-top: 1.35rem; }

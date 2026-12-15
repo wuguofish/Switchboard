@@ -192,12 +192,26 @@ function stateHtml(reason: OnlineReason | null): string {
 function sessionRowHtml(session: ConsoleSession, ticked: boolean): string {
   const id = escapeHtml(session.id)
   const status = session.status === null ? '' : `\n<span class="status">${escapeHtml(session.status)}</span>`
-  return `<div class="person${session.online_reason === null ? ' off' : ''}">
+  return `<div class="person${session.online_reason === null ? ' off' : ''}" data-kind="${escapeHtml(session.kind)}">
 <label><input class="sr" type="checkbox" name="to" value="${id}"${ticked ? ' checked' : ''}>
 <span><strong>${escapeHtml(session.alias)}</strong>
 <span class="meta">${stateHtml(session.online_reason)}<span class="when">最近動作 ${escapeHtml(shortTaipeiTime(session.last_activity))}</span></span>${status}</span></label>
 <span class="side">${kindHtml(session.kind)}<a href="/ui/unregister?id=${encodeURIComponent(session.id)}" aria-label="註銷 ${escapeHtml(session.alias)}">註銷</a></span>
 </div>`
+}
+
+/** A kind is named inside a CSS selector only when it is plain enough to need no escaping there. */
+const CSS_SAFE_KIND = /^[A-Za-z0-9_-]+$/
+
+/**
+ * The rules that make ticking a whole kind show on the roster: every row of
+ * that kind takes the chosen look and counts as one recipient. The page has
+ * no script, so the roster reacts through these selectors.
+ */
+function kindPickStyle(kinds: string[]): string {
+  return kinds.filter((kind) => CSS_SAFE_KIND.test(kind)).map((kind) =>
+    `.desk:has(input[name="kind"][value="${kind}"]:checked) .person[data-kind="${kind}"]`,
+  ).join(',\n')
 }
 
 function sendSectionHtml(view: ConsoleView): string {
@@ -208,7 +222,9 @@ function sendSectionHtml(view: ConsoleView): string {
     `<label><input class="sr" type="checkbox" name="kind" value="${escapeHtml(kind)}"${tickedKinds.has(kind) ? ' checked' : ''}>${escapeHtml(kind)}（${count}）</label>`,
   ).join('\n')
   const online = view.sessions.filter(session => session.online_reason !== null).length
-  return `<form class="desk" method="post" action="/ui/send">
+  const pickedByKind = kindPickStyle(kindCounts(view.sessions).map(([kind]) => kind))
+  return `<style>${pickedByKind} { counter-increment: picked; background: var(--wash); box-shadow: inset .24rem 0 var(--accent); }</style>
+<form class="desk" method="post" action="/ui/send">
 <section>
 <div class="heading"><h2>收件人</h2><span class="count">${online} 在線 · 共 ${view.sessions.length} 位</span></div>
 <fieldset class="groups"><legend>按種類群寄</legend>
@@ -223,9 +239,10 @@ ${view.sessions.map(session => sessionRowHtml(session, tickedIds.has(session.id)
 <div class="sheet letter">
 <div class="from">寄件人　<strong>${escapeHtml(view.human_name)}</strong> ${kindHtml('human')}</div>
 <textarea aria-label="信件內容" name="message" required maxlength="${MESSAGE_MAX_LENGTH}" placeholder="要說明的事…">${escapeHtml(view.draft?.message ?? '')}</textarea>
-<div class="send"><span class="hint">群寄包含離線成員，多人收信時，信末會附上收件人名單。<br>已離線的 Codex、OpenCode 收信會被喚醒，會耗用一輪額度。</span>
+<div class="send"><span class="hint">群寄包含離線成員；多人收信時，信末會附上收件人名單。<br>已離線的 Codex、OpenCode 收信會被喚醒，各耗用一輪額度。</span>
 <button type="submit">寄出 ↗</button></div>
 </div>
+<p class="tally">寄出後會有 <b></b> 個工作階段收到信</p>
 </section>
 </form>`
 }
