@@ -99,9 +99,13 @@ input { width: 1.12rem; height: 1.12rem; margin: 0; accent-color: var(--accent);
 textarea { display: block; background: repeating-linear-gradient(transparent 0 calc(2rem - 1px),var(--line) calc(2rem - 1px) 2rem); width: 100%; height: 14rem; resize: vertical; margin: 1rem 0 1.5rem; line-height: 2rem; padding: 0; border: none; }
 textarea::placeholder { color: var(--muted); }
 .send button { margin-left: auto; }
-fieldset { padding: 0; border: 0; margin: 1.75rem 0 0; }
-legend { padding: 0; margin-bottom: .8rem; font-weight: bold; }
-.kinds label { display: flex; align-items: center; gap: .45rem; padding: .55rem .7rem; background: var(--paper); border-radius: .45rem; border: 1px solid var(--line); font-size: .875rem; }
+fieldset { padding: 0; border: 0; margin: 0 0 .75rem; display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .75rem; }
+legend { float: left; padding: 0; font-size: .8125rem; font-weight: 600; color: var(--muted); letter-spacing: 0; }
+.groups .hint { flex-basis: 100%; margin: 0; font-size: .75rem; }
+.kinds { gap: .375rem; }
+.kinds label { padding: .125rem .75rem; background: var(--paper); border-radius: 1rem; border: 1px solid var(--line); font-size: .8125rem; }
+.kinds label:has(:checked) { border-color: var(--accent); color: var(--accent); font-weight: 600; box-shadow: none; }
+.kinds label:has(:focus-visible) { outline: .18rem solid var(--signal); outline-offset: .1rem; }
 .history { margin-top: 3rem; }
 .history + .hint { margin: .4rem 0 1rem; }
 dl, .notice, .letters > p { padding: 1rem; }

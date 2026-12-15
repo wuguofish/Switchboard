@@ -205,28 +205,28 @@ function sendSectionHtml(view: ConsoleView): string {
   const tickedIds = new Set(view.draft?.session_ids ?? [])
   const tickedKinds = new Set(view.draft?.kinds ?? [])
   const kinds = kindCounts(view.sessions).map(([kind, count]) =>
-    `<label><input type="checkbox" name="kind" value="${escapeHtml(kind)}"${tickedKinds.has(kind) ? ' checked' : ''}> 所有 ${escapeHtml(kind)}（${count}）</label>`,
+    `<label><input class="sr" type="checkbox" name="kind" value="${escapeHtml(kind)}"${tickedKinds.has(kind) ? ' checked' : ''}>${escapeHtml(kind)}（${count}）</label>`,
   ).join('\n')
   const online = view.sessions.filter(session => session.online_reason !== null).length
   return `<form class="desk" method="post" action="/ui/send">
 <section>
 <div class="heading"><h2>收件人</h2><span class="count">${online} 在線 · 共 ${view.sessions.length} 位</span></div>
+<fieldset class="groups"><legend>按種類群寄</legend>
+<div class="kinds">${kinds}</div>
+<p class="hint">群寄包含離線成員；Codex、OpenCode 收信會喚醒對話，各用一輪額度。</p>
+</fieldset>
 <div class="sheet roster">
 ${view.sessions.map(session => sessionRowHtml(session, tickedIds.has(session.id))).join('\n')}
 </div>
 </section>
 <section class="write">
-<div class="heading"><h2>寫信</h2><a href="#groups">按種類群寄 ↓</a></div>
+<div class="heading"><h2>寫信</h2></div>
 <div class="sheet letter">
 <div class="from">寄件人　<strong>${escapeHtml(view.human_name)}</strong> ${kindHtml('human')}</div>
 <textarea aria-label="信件內容" name="message" required maxlength="${MESSAGE_MAX_LENGTH}" placeholder="要說明的事…">${escapeHtml(view.draft?.message ?? '')}</textarea>
 <div class="send"><span class="hint">多人收信時，信末會附上收件人名單。</span>
 <button type="submit">寄出 ↗</button></div>
 </div>
-<fieldset id="groups"><legend>按種類群寄</legend>
-<div class="kinds">${kinds}</div>
-<p class="hint">群寄包含離線成員。<br>Codex、OpenCode 收信會喚醒對話，各用一輪額度。</p>
-</fieldset>
 </section>
 </form>`
 }
