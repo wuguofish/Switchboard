@@ -255,7 +255,7 @@ function inboxSectionHtml(inbox: HumanMail[]): string {
   }).join('\n')
   const markRead = unread === 0 ? '' : `<form method="post" action="/ui/inbox/read"><p><button type="submit">${unread} 封未讀，全部標成已讀</button></p></form>`
   return `<h2>寄給你的信</h2>
-<p class="hint">session 回信給你、或對全部廣播時會出現在這裡，最多列 ${HUMAN_INBOX_LIMIT} 封。已讀的 7 天後清掉。</p>
+<p class="hint">session 用 send 回給你的信會出現在這裡，最多列 ${HUMAN_INBOX_LIMIT} 封。已讀的 7 天後清掉。</p>
 ${markRead}
 ${mails}`
 }

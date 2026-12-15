@@ -253,3 +253,59 @@ describe('console routes', () => {
     expect(page.headers.get('referrer-policy')).toBe('same-origin')
   })
 })
+
+describe('console and the sessions it touches', () => {
+  let handle: ServerHandle
+  const clients: Client[] = []
+
+  beforeEach(async () => {
+    handle = await startServer({ port: PORT, dbPath: ':memory:', sessionsDir: mkdtempSync(join(tmpdir(), 'sb-console-')), peerRelayUrl: 'http://127.0.0.1:1', humanName: 'operator' })
+  })
+  afterEach(async () => {
+    for (const client of clients.splice(0)) await client.close().catch(() => {})
+    await handle.stop()
+  })
+
+  async function connect(role: string): Promise<Client> {
+    const client = new Client({ name: 'test', version: '0' })
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`)))
+    await client.callTool({ name: 'register', arguments: { role } })
+    clients.push(client)
+    return client
+  }
+  const text = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0]!.text
+  const post = (path: string, fields: Array<[string, string]>) =>
+    fetch(`${BASE}${path}`, { method: 'POST', body: new URLSearchParams(fields), headers: OWN_ORIGIN, redirect: 'manual' })
+
+  test('a session unregistered from the console must register again before it can send', async () => {
+    const alpha = await connect('alpha')
+    const beta = await connect('beta')
+    const id = (await (await fetch(`${BASE}/sessions`)).json()).sessions.find((s: any) => s.alias === 'alpha').session_id
+    await post('/ui/unregister', [['id', id]])
+
+    await expect(alpha.callTool({ name: 'send', arguments: { to: 'beta', message: 'still here' } })).rejects.toThrow('not registered')
+    expect(JSON.parse(text(await beta.callTool({ name: 'read_messages', arguments: {} }))).messages).toEqual([])
+
+    await alpha.callTool({ name: 'register', arguments: { role: 'alpha' } })
+    await alpha.callTool({ name: 'send', arguments: { to: 'beta', message: 'back' } })
+    const [mail] = JSON.parse(text(await beta.callTool({ name: 'read_messages', arguments: {} }))).messages
+    expect(mail).toMatchObject({ sender_alias: 'alpha', content: 'back' })
+  })
+
+  test('a session broadcast does not land in the console inbox', async () => {
+    const alpha = await connect('alpha')
+    await connect('beta')
+    await post('/ui/send', [['message', 'x'], ['kind', 'claude_code']])
+    const result = JSON.parse(text(await alpha.callTool({ name: 'broadcast', arguments: { message: 'to my peers' } })))
+    expect(result).toMatchObject({ recipient_count: 1, notified_count: 1 })
+    expect(await (await fetch(`${BASE}/ui`)).text()).not.toContain('to my peers')
+  })
+
+  test('a peer cannot report its sender as human', async () => {
+    const alpha = await connect('alpha')
+    await fetch(`${BASE}/external/send`, { method: 'POST', body: JSON.stringify({ from: 'office:someone', to: 'alpha', message: 'x', from_kind: 'human' }) })
+    const [mail] = JSON.parse(text(await alpha.callTool({ name: 'read_messages', arguments: {} }))).messages
+    expect(mail.sender_kind).toBe('external')
+    expect(mail.via).toBeUndefined()
+  })
+})

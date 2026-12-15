@@ -548,7 +548,7 @@ export async function startServer(opts: {
   function parseOptionalFromKind(raw: unknown): ClientKind | null {
     if (typeof raw !== 'string') return null
     const trimmed = raw.trim()
-    return CLIENT_KINDS.includes(trimmed as ClientKind) ? (trimmed as ClientKind) : null
+    return SESSION_KINDS.includes(trimmed as ClientKind) ? (trimmed as ClientKind) : null
   }
 
   function effectiveSenderKind(message: MessageRow, sender: SessionRow | null): string {
@@ -1486,7 +1486,9 @@ export async function startServer(opts: {
       if (opencodeSessionId === null) {
         if (carriesOpencodeSessions) throw new Error(OPENCODE_IDENTITY_MISSING)
         if (name !== 'register') autoBind()
-        return callTool(name, args, currentSwitchboardId)
+        // A row released under this connection (unregistered from the console) no longer speaks for anyone.
+        const boundRow = currentSwitchboardId ? findSessionById(db, currentSwitchboardId) : null
+        return callTool(name, args, boundRow && boundRow.released_at === null ? boundRow.id : null)
       }
       autoBind()
       if (currentSwitchboardId) throw new Error(OPENCODE_IDENTITY_ON_BOUND_CONNECTION)
@@ -1855,6 +1857,7 @@ export async function startServer(opts: {
         const recipients = listAllSessions(db).filter((recipient) => (
           recipient.id !== callerId &&
           recipient.released_at === null &&
+          recipient.client_kind !== 'human' &&
           matchesBroadcastScope(sender, recipient, scope)
         ))
         const { broadcast_id, recipient_count, recipient_ids } = insertBroadcast(db, {
