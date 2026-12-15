@@ -81,7 +81,8 @@ input { width: 1.12rem; height: 1.12rem; margin: 0; accent-color: var(--accent);
 .lamp.recent { background: var(--lamp-on); }
 .person.off strong { color: var(--muted); }
 .person.note { padding: .85rem 1rem .85rem 1.25rem; gap: 1rem; align-items: center; }
-.person.note button { padding: .4rem .85rem; font-weight: 600; background: transparent; color: var(--ink); border: 1px solid var(--line); }
+.person.note button { padding: .4rem .85rem; font-weight: 600; background: transparent; color: var(--signal); border: 1px solid color-mix(in srgb, var(--signal) 45%, transparent); }
+.person.note button:hover { background: color-mix(in srgb, var(--signal) 10%, transparent); filter: none; }
 .kind, .unread, .tag { display: inline-flex; align-items: center; padding: 0 .5rem; font-size: .6875rem; font-weight: 500; line-height: 1.5; letter-spacing: .01em; border-radius: 1rem; vertical-align: middle; white-space: nowrap; }
 .kind { --k: var(--muted); color: color-mix(in srgb, var(--k) 78%, var(--ink)); background: color-mix(in srgb, var(--k) 15%, transparent); }
 .kind[data-kind="claude_code"] { --k: #c2542a; }
