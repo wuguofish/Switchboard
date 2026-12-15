@@ -289,6 +289,18 @@ test('two top-level conversations and a subagent interleave on one MCP connectio
   // while leaving both top-level conversation rows active.
   const closedMcpSessionId = agy.sessionId()
   expect(closedMcpSessionId).toEqual(expect.any(String))
+
+  // Also verify GET /mcp returns 405 immediately for antigravity-client so Go's
+  // net/http MCP client never hangs waiting for buffered 200 SSE headers in Bun.
+  const getSseResp = await fetch(`${BASE}/mcp`, {
+    method: 'GET',
+    headers: {
+      accept: 'text/event-stream',
+      'mcp-session-id': closedMcpSessionId!,
+    },
+  })
+  expect(getSseResp.status).toBe(405)
+
   await agy.terminateAndClose()
 
   const probeClosed = await fetch(`${BASE}/mcp`, {

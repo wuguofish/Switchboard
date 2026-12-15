@@ -42,6 +42,7 @@ export interface ServerHandle {
 interface SessionEntry {
   transport: WebStandardStreamableHTTPServerTransport
   mcpServer: Server
+  isAntigravity?: boolean
   /** Client-side port of the latest request on this MCP session. */
   clientPort?: number
   /** Claude Code session id of the peer process, resolved once per port; null when unknown. */
@@ -974,7 +975,11 @@ export async function startServer(opts: {
       sessionIdGenerator: () => crypto.randomUUID(),
       onsessioninitialized: (mcpSessionId) => {
         // Store this entry in the map now that we know the session ID
-        sessionMap.set(mcpSessionId, { transport, mcpServer })
+        sessionMap.set(mcpSessionId, {
+          transport,
+          mcpServer,
+          isAntigravity: carriesAntigravitySessions,
+        })
       },
     })
 
@@ -2334,6 +2339,14 @@ export async function startServer(opts: {
         const entry = sessionMap.get(mcpSessionId)
         if (!entry) {
           return new Response('Session Not Found', { status: 404 })
+        }
+        // Antigravity sessions receive no server-pushed MCP notifications, and
+        // Bun withholds HTTP 200 headers on an empty ReadableStream, which hangs
+        // Go's net/http client during `GET /mcp` handshake (mcp_manager.go).
+        // Returning 405 per the Streamable HTTP MCP spec completes handshake at
+        // once and avoids idle 255s SSE reconnect loops.
+        if (req.method === 'GET' && entry.isAntigravity) {
+          return new Response('Method Not Allowed', { status: 405 })
         }
         return entry.transport.handleRequest(req)
       }
