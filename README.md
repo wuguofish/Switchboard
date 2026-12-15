@@ -8,7 +8,7 @@ A local-only MCP server that lets multiple Claude Code sessions — running on t
 
 Claude Code 2.1.224+ ships native cross-session messaging (`ListAgents` / `SendMessage`) between Claude Code sessions on the same machine, so that case no longer needs Switchboard. Switchboard covers what the native path does not:
 
-- **Peers that are not Claude Code** — Codex, OpenCode, or anything that can `POST /register`
+- **Peers that are not Claude Code** — Codex, OpenCode, Antigravity, or anything that can `POST /register`
 - **Broadcast** to every registered session at once
 - **Being reachable by those peers** — a Claude Code session on someone else's delivery list needs an alias here even if it never sends anything itself
 - **Sessions on another machine** — `send` to `<peer>:<alias>` reaches them through the local line-gateway, and a session needs an alias here to be reachable from the other side
@@ -257,7 +257,7 @@ Each tool takes JSON arguments; responses are JSON inside a `content[0].text` te
 
 | Tool | Arguments | Returns |
 |------|-----------|---------|
-| `register` | `role?`, `cc_session_id?`, `client_kind?`, `client_session_id?` | `{session_id, alias, anonymous}` — with `cc_session_id`, the alias is the Claude Code session name when the session has one; `role` is the placeholder until then. with `client_kind` and `client_session_id` together: `codex` lets a Codex thread register itself (`role` required the first time); other kinds except `opencode` claim a row that was registered over HTTP. An OpenCode session passes neither: OpenCode names it in `_meta`, and it is named after its title |
+| `register` | `role?`, `cc_session_id?`, `client_kind?`, `client_session_id?` | `{session_id, alias, anonymous}` — with `cc_session_id`, the alias is the Claude Code session name when the session has one; `role` is the placeholder until then. with `client_kind` and `client_session_id` together: `codex` lets a Codex thread register itself (`role` required the first time); other kinds except `opencode` and `antigravity` claim a row that was registered over HTTP. OpenCode and Antigravity sessions pass neither `client_kind` nor `client_session_id`: the host names the calling session in `_meta` (OpenCode aliases follow the session title; Antigravity requires `role` when creating or reviving a row) |
 | `set_alias` | `alias` | `{old_alias, new_alias}` — refused on a named Claude Code session (rename the session instead) |
 | `send` | `to`, `message` | `{message_id, delivered_notification}` |
 | `broadcast` | `message`, `scope?` | `{broadcast_id, recipient_count, notified_count}` |
@@ -327,8 +327,15 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   stale generations return 409. With an `owner_token`, 409 bodies carry
   `code: "stale_generation"` or `code: "owner_mismatch"` — clients must treat
   these as "stop waking", never as "endpoint unavailable".
+- `POST /messages/ack` — explicit batch acknowledgement for two-phase Antigravity
+  hook delivery on active rows. JSON body:
+  `{ "client_kind": "antigravity", "client_session_id": ..., "generation": <int>, "message_ids": ["..."] }`.
+  Marks only unread rows addressed to that session whose IDs appear in `message_ids`
+  as read in one transaction, renews the session lease, and returns `{acked_count}`.
+  Returns 400 on invalid inputs, 404 when unknown/released, and 409 on
+  `stale_generation`.
 - `GET /poll?client_kind=<kind>&client_session_id=<id>&timeout_s=<1..250>` —
-  canonical long-poll for unread mail; `<kind>` is `claude_code`, `codex` or `external`. Every call also renews the caller's
+  canonical long-poll for unread mail; `<kind>` is `claude_code`, `codex`, `antigravity` or `external`. Every call also renews the caller's
   lease (`last_seen_at`). The legacy form `?cc_session_id=<uuid>` remains
   supported as an alias for `client_kind=claude_code`. Optional
   `&owner_token=<t>&generation=<g>` (must appear together) makes the poll
@@ -338,6 +345,7 @@ Every recipient in scope gets a copy, online or not, whatever its kind; offline 
   - `{status: "unread", count, alias, generation, message}` — Stop-hook shim exits 2; `generation` is what `/messages/read` needs
   - `{status: "timeout"}` — shim re-dials
   - `{status: "no-session"}` — alias is gone; shim exits 0
+  - For `antigravity` sessions, appending `&deliver=1` runs a zero-wait peek that renews the lease without marking mail read and returns `{status: "unread" | "empty", generation, delivery}` (paired with `POST /messages/ack`).
 - `GET /monitor?cc_session_id=<uuid>` — persistent chunked text stream for Claude Code's `Monitor` tool. One line per event:
   - `hello <alias>` — baseline, emitted once on connect when inbox is empty
   - `inbox <json>` — the unread messages themselves, `{alias, messages: [{id, sender_alias, sender_kind, created_at, content, is_broadcast, sender_notice?}]}`, on connect if any are waiting and whenever a `send`/`broadcast` arrives; the rows are marked read as the line goes out
@@ -398,7 +406,7 @@ Without `cc_session_id`, registration still succeeds (Phase 1 fallback) but ever
 
 Sessions are generalized beyond Claude Code:
 
-- **`client_kind`** namespaces identities: `claude_code`, `codex`, `opencode`, `external`.
+- **`client_kind`** namespaces identities: `claude_code`, `codex`, `opencode`, `antigravity`, `external`.
   The unique-identity index is `(client_kind, client_session_id)`, so a Codex
   instance id can never collide with a Claude Code session id.
 - **Stable identity, not thread identity.** A peer's `client_session_id` is a

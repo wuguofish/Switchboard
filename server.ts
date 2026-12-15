@@ -18,7 +18,7 @@ import {
   isInitializeRequest,
 } from '@modelcontextprotocol/sdk/types.js'
 import type { Database } from 'bun:sqlite'
-import { openDatabase, createSession, createClientSession, findSessionById, findSessionByAlias, findSessionByCcSessionId, findAnySessionByCcSessionId, findSessionByClientSessionId, findAnySessionByClientSessionId, registerClientSession, unregisterClientSession, updateLastActivity, updateLastSeen, updateOwnerSeen, releaseSessionIfGeneration, insertMessage, insertBroadcast, fetchUnreadForRecipient, markMessagesRead, listAllSessions, recallMessage, countUnreadBySessionId, OwnershipConflictError, setSessionStatus, clearSessionStatus, listSessionStatuses } from './db'
+import { openDatabase, createSession, createClientSession, findSessionById, findSessionByAlias, findSessionByCcSessionId, findAnySessionByCcSessionId, findSessionByClientSessionId, findAnySessionByClientSessionId, registerClientSession, unregisterClientSession, updateLastActivity, updateLastSeen, updateOwnerSeen, releaseSessionIfGeneration, insertMessage, insertBroadcast, fetchUnreadForRecipient, markMessagesRead, ackMessagesForSession, listAllSessions, recallMessage, countUnreadBySessionId, OwnershipConflictError, setSessionStatus, clearSessionStatus, listSessionStatuses } from './db'
 import { ConnectionRegistry, type PushCallback } from './connections'
 import { setAliasWithCollisionCheck, resolveTarget, UnknownTargetError } from './aliases'
 import { parsePeerTarget, relayToPeer, listPeerSessions, DEFAULT_PEER_RELAY_URL } from './peer-relay'
@@ -49,7 +49,7 @@ interface SessionEntry {
   peerLookupPort?: number
 }
 
-const CLIENT_KINDS: readonly ClientKind[] = ['claude_code', 'codex', 'opencode', 'external']
+const CLIENT_KINDS: readonly ClientKind[] = ['claude_code', 'codex', 'opencode', 'antigravity', 'external']
 const BROADCAST_SCOPES: readonly BroadcastScope[] = ['all', 'same_kind', 'same_cwd']
 /** Counted in code points, so one CJK character or emoji is one character. */
 const STATUS_MAX_CHARS = 200
@@ -67,10 +67,39 @@ const OPENCODE_IDENTITY_ON_BOUND_CONNECTION =
 const OPENCODE_NOT_REGISTERED = 'this OpenCode session is not registered; call register first'
 const OPENCODE_KIND_IN_ARGUMENTS =
   'client_kind "opencode" is not accepted here: OpenCode names its session in _meta itself; call register() without client_kind'
-/** The kinds an MCP register call may name; an OpenCode session is known by its _meta instead. */
-const MCP_REGISTER_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter((kind) => kind !== 'opencode')
-/** The kinds HTTP /register and /poll serve: an OpenCode session registers over MCP and is woken through its background service. */
-const HTTP_PEER_KINDS: readonly ClientKind[] = MCP_REGISTER_KINDS
+
+/** How Antigravity identifies its MCP client and per-call conversation in tools/call _meta. */
+const ANTIGRAVITY_CLIENT_NAME = 'antigravity-client'
+const ANTIGRAVITY_META_PREFIX = 'antigravity.google/'
+const ANTIGRAVITY_CONVERSATION_META_KEY = 'antigravity.google/conversation_id'
+const ANTIGRAVITY_ROOT_META_KEY = 'antigravity.google/root_conversation_id'
+const ANTIGRAVITY_PARENT_META_KEY = 'antigravity.google/parent_conversation_id'
+
+const ANTIGRAVITY_IDENTITY_MISSING =
+  `Antigravity tool calls must name a non-empty _meta["${ANTIGRAVITY_CONVERSATION_META_KEY}"]`
+const ANTIGRAVITY_ROOT_MISSING =
+  `Antigravity tool calls must name a non-empty _meta["${ANTIGRAVITY_ROOT_META_KEY}"]`
+const ANTIGRAVITY_SUBAGENT_REFUSED =
+  'only top-level Antigravity conversations may use Switchboard; subagent calls are refused'
+const ANTIGRAVITY_IDENTITY_ON_BOUND_CONNECTION =
+  'this connection is registered as a session of its own and cannot act for an Antigravity session'
+const ANTIGRAVITY_ARGS_IDENTITY_REFUSED =
+  'Antigravity names its conversation in _meta; do not pass cc_session_id, client_kind, or client_session_id in tool arguments'
+const ANTIGRAVITY_NOT_REGISTERED =
+  'this Antigravity session is not registered; call register(role="<name>") first'
+const ANTIGRAVITY_KIND_IN_ARGUMENTS =
+  'client_kind "antigravity" is not accepted here: Antigravity names its conversation in _meta itself; call register(role) without client_kind'
+const MIXED_META_IDENTITY =
+  'tool call _meta cannot carry both OpenCode and Antigravity session fields'
+
+/** The kinds an MCP register call may name in arguments; OpenCode and Antigravity name their sessions in _meta instead. */
+const MCP_REGISTER_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter(
+  (kind) => kind !== 'opencode' && kind !== 'antigravity',
+)
+/** The kinds HTTP /register serves: OpenCode and Antigravity sessions register over MCP via _meta only. */
+const HTTP_REGISTER_KINDS: readonly ClientKind[] = MCP_REGISTER_KINDS
+/** The kinds HTTP /poll serves: Antigravity's background watcher and hook poll here, while OpenCode is woken by its service. */
+const POLL_KINDS: readonly ClientKind[] = CLIENT_KINDS.filter((kind) => kind !== 'opencode')
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }> }
 
@@ -82,6 +111,42 @@ function textResult(body: unknown): ToolResult {
 function opencodeSessionIdInMeta(meta: unknown): string | null {
   const sessionId = (meta as Record<string, unknown> | undefined)?.[OPENCODE_SESSION_META_KEY]
   return typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId.trim() : null
+}
+
+/** Extract clientInfo.name from an MCP initialize payload (single request or JSON-RPC batch). */
+function initClientName(body: unknown): string | null {
+  const initReq = Array.isArray(body) ? body.find(isInitializeRequest) : (isInitializeRequest(body) ? body : null)
+  const name = (initReq as { params?: { clientInfo?: { name?: unknown } } } | null)?.params?.clientInfo?.name
+  return typeof name === 'string' && name.trim() !== '' ? name.trim() : null
+}
+
+/** Validate a top-level Antigravity tool call's _meta and arguments, returning its conversation_id. */
+function validateAntigravityTopLevelCall(
+  metaObj: Record<string, unknown> | null,
+  args: Record<string, unknown>,
+): string {
+  const rawConvId = metaObj?.[ANTIGRAVITY_CONVERSATION_META_KEY]
+  if (typeof rawConvId !== 'string' || rawConvId.trim() === '') {
+    throw new Error(ANTIGRAVITY_IDENTITY_MISSING)
+  }
+  const rawRootId = metaObj?.[ANTIGRAVITY_ROOT_META_KEY]
+  if (typeof rawRootId !== 'string' || rawRootId.trim() === '') {
+    throw new Error(ANTIGRAVITY_ROOT_MISSING)
+  }
+  const convId = rawConvId.trim()
+  const rootId = rawRootId.trim()
+  const rawParentId = metaObj?.[ANTIGRAVITY_PARENT_META_KEY]
+  if (rawParentId !== undefined || convId !== rootId) {
+    throw new Error(ANTIGRAVITY_SUBAGENT_REFUSED)
+  }
+  if (
+    args.cc_session_id !== undefined ||
+    args.client_kind !== undefined ||
+    args.client_session_id !== undefined
+  ) {
+    throw new Error(ANTIGRAVITY_ARGS_IDENTITY_REFUSED)
+  }
+  return convId
 }
 
 class RequestValidationError extends Error {}
@@ -120,8 +185,8 @@ function requireJsonObject(body: unknown): Record<string, unknown> {
   return body as Record<string, unknown>
 }
 
-function requireHttpPeerKind(body: Record<string, unknown>): ClientKind {
-  return requireClientKind(body, HTTP_PEER_KINDS)
+function requireHttpRegisterKind(body: Record<string, unknown>): ClientKind {
+  return requireClientKind(body, HTTP_REGISTER_KINDS)
 }
 
 function requireNonEmptyString(
@@ -184,6 +249,22 @@ function optionalBoolean(
     throw new RequestValidationError(`${field} must be a boolean when provided`)
   }
   return value
+}
+
+function requireStringArray(
+  body: Record<string, unknown>,
+  field: string,
+): string[] {
+  const value = body[field]
+  if (!Array.isArray(value)) {
+    throw new RequestValidationError(`${field} is required and must be an array of non-empty strings`)
+  }
+  return value.map((item) => {
+    if (typeof item !== 'string' || item.trim() === '') {
+      throw new RequestValidationError(`${field} must contain only non-empty strings`)
+    }
+    return item.trim()
+  })
 }
 
 function ownershipMismatchResponse(
@@ -592,7 +673,7 @@ export async function startServer(opts: {
     try {
       const body = await parseJsonBody(req)
       const alias = requireNonEmptyString(body, 'alias')
-      const client_kind = requireHttpPeerKind(body)
+      const client_kind = requireHttpRegisterKind(body)
       const client_session_id = requireNonEmptyString(body, 'client_session_id')
       const cwd = requireNonEmptyString(body, 'cwd')
       const owner_token = optionalNonEmptyString(body, 'owner_token')
@@ -736,6 +817,58 @@ export async function startServer(opts: {
     }
   }
 
+  /**
+   * POST /messages/ack
+   *
+   * Explicit generation-guarded acknowledgement for two-phase delivery on
+   * active Antigravity rows (which are always registered via MCP and ownerless).
+   * Marks only the listed unread message IDs addressed to this session as read
+   * inside one SQLite transaction.
+   */
+  async function handleMessageAck(req: Request): Promise<Response> {
+    if (req.method !== 'POST') {
+      return new Response('Method Not Allowed', { status: 405 })
+    }
+
+    try {
+      const body = await parseJsonBody(req)
+      if (body.client_kind !== 'antigravity') {
+        throw new RequestValidationError('client_kind must be "antigravity"')
+      }
+      const client_session_id = requireNonEmptyString(body, 'client_session_id')
+      const generation = requireGeneration(body)
+      if (body.owner_token !== undefined) {
+        throw new RequestValidationError('owner_token is not supported on /messages/ack')
+      }
+      const message_ids = requireStringArray(body, 'message_ids')
+
+      const result = ackMessagesForSession(db, {
+        client_kind: 'antigravity',
+        client_session_id,
+        generation,
+        message_ids,
+      })
+
+      if (result.status === 'not_found') {
+        return Response.json({ error: 'session not found' }, { status: 404 })
+      }
+      if (result.status === 'generation_mismatch') {
+        return Response.json({
+          code: 'stale_generation',
+          error: `generation mismatch: current generation is ${result.currentGeneration}`,
+          current_generation: result.currentGeneration,
+        }, { status: 409 })
+      }
+      return Response.json({ acked_count: result.ackedCount })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (error instanceof RequestValidationError) {
+        return Response.json({ error: message }, { status: 400 })
+      }
+      return Response.json({ error: 'internal server error' }, { status: 500 })
+    }
+  }
+
   async function handleExternalSend(req: Request): Promise<Response> {
     if (req.method !== 'POST') {
       return new Response('Method Not Allowed', { status: 405 })
@@ -823,7 +956,7 @@ export async function startServer(opts: {
    * Creates a new Server + Transport pair for a fresh MCP session.
    * The per-switchboard session ID is captured in a closure.
    */
-  function createMcpSession(): WebStandardStreamableHTTPServerTransport {
+  function createMcpSession(initialClientName: string | null = null): WebStandardStreamableHTTPServerTransport {
     // Current switchboard session ID for this MCP session (set by register tool)
     let currentSwitchboardId: string | null = null
     let currentGeneration: number | null = null
@@ -834,6 +967,8 @@ export async function startServer(opts: {
     let currentReleaseOnUnregister = true
     // Set once a call on this connection names an OpenCode session.
     let carriesOpencodeSessions = false
+    // Set from initialize clientInfo ("antigravity-client") or once a call names an Antigravity conversation.
+    let carriesAntigravitySessions = initialClientName === ANTIGRAVITY_CLIENT_NAME
 
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
@@ -957,7 +1092,7 @@ export async function startServer(opts: {
               client_kind: {
                 type: 'string',
                 enum: MCP_REGISTER_KINDS,
-                description: 'Optional peer client kind, supplied with client_session_id. "codex": a Codex thread registers itself (role required the first time) or rebinds to its row. Other kinds: claim a row that was registered over HTTP. An OpenCode session passes neither: OpenCode tells Switchboard which session is calling, and its alias follows the session title.',
+                description: 'Optional peer client kind, supplied with client_session_id. "codex": a Codex thread registers itself (role required the first time) or rebinds to its row. Other kinds: claim a row that was registered over HTTP. OpenCode and Antigravity sessions pass neither: the host tells Switchboard which session is calling in _meta.',
               },
               client_session_id: {
                 type: 'string',
@@ -1100,15 +1235,61 @@ export async function startServer(opts: {
     // --- Call tool ---
     /**
      * Who a tool call acts for. A connection from Claude Code or Codex acts
-     * for the row it is bound to. OpenCode shares one connection among its
-     * sessions and names the calling session in each call's _meta, so the
-     * connection itself is never bound. Once a connection has named an
-     * OpenCode session, a call without a name is refused rather than guessed.
+     * for the row it is bound to. OpenCode and Antigravity share one connection
+     * among top-level sessions and name the calling session in each call's
+     * _meta, so the connection itself is never bound. Antigravity connections
+     * are recognized at initialize time so even the very first call must carry
+     * valid top-level _meta.
      */
     mcpServer.setRequestHandler(CallToolRequestSchema, async (req) => {
       const { name } = req.params
       const args = (req.params.arguments as Record<string, unknown> | undefined) ?? {}
       mirrorSessionNames()
+
+      const metaObj = (
+        typeof req.params._meta === 'object' &&
+        req.params._meta !== null &&
+        !Array.isArray(req.params._meta)
+      ) ? (req.params._meta as Record<string, unknown>) : null
+      const hasOpencodeMetaKey = metaObj !== null && metaObj[OPENCODE_SESSION_META_KEY] !== undefined
+      const hasAntigravityMetaKey = metaObj !== null && Object.keys(metaObj).some(
+        (key) => key.startsWith(ANTIGRAVITY_META_PREFIX) && metaObj[key] !== undefined,
+      )
+
+      if (hasOpencodeMetaKey && hasAntigravityMetaKey) {
+        throw new Error(MIXED_META_IDENTITY)
+      }
+      if (carriesAntigravitySessions && hasOpencodeMetaKey) {
+        throw new Error('an Antigravity connection cannot act for an OpenCode session')
+      }
+      if (carriesOpencodeSessions && hasAntigravityMetaKey) {
+        throw new Error('an OpenCode connection cannot act for an Antigravity session')
+      }
+
+      if (carriesAntigravitySessions || hasAntigravityMetaKey) {
+        if (!carriesAntigravitySessions) {
+          const ccId = peerCcSessionId()
+          if (currentSwitchboardId || (ccId !== null && findAnySessionByCcSessionId(db, ccId) !== null)) {
+            throw new Error(ANTIGRAVITY_IDENTITY_ON_BOUND_CONNECTION)
+          }
+          // Lock the protocol onto this transport before validating _meta, so a
+          // connection with an unrecognized initialize clientInfo that fails its
+          // first Antigravity call (e.g. a subagent) cannot fall back to unbound
+          // register() on a later call without _meta.
+          carriesAntigravitySessions = true
+        }
+        if (currentSwitchboardId) throw new Error(ANTIGRAVITY_IDENTITY_ON_BOUND_CONNECTION)
+        const conversationId = validateAntigravityTopLevelCall(metaObj, args)
+        return callToolForMetaSession({
+          kind: 'antigravity',
+          sessionId: conversationId,
+          name,
+          args,
+          notRegisteredError: ANTIGRAVITY_NOT_REGISTERED,
+          onRegister: () => registerAntigravity(conversationId, args),
+        })
+      }
+
       const opencodeSessionId = opencodeSessionIdInMeta(req.params._meta)
       if (opencodeSessionId === null) {
         if (carriesOpencodeSessions) throw new Error(OPENCODE_IDENTITY_MISSING)
@@ -1118,20 +1299,98 @@ export async function startServer(opts: {
       autoBind()
       if (currentSwitchboardId) throw new Error(OPENCODE_IDENTITY_ON_BOUND_CONNECTION)
       carriesOpencodeSessions = true
-      return callToolForOpencode(name, args, opencodeSessionId)
+      return callToolForMetaSession({
+        kind: 'opencode',
+        sessionId: opencodeSessionId,
+        name,
+        args,
+        notRegisteredError: OPENCODE_NOT_REGISTERED,
+        onRegister: () => registerOpencode(opencodeSessionId, args),
+        onUnregisterCleanup: (id) => opencodeTitleCheckedAt.delete(id),
+      })
     })
 
-    /** A tool call made for an OpenCode session. Every successful call renews its row's lease. */
-    async function callToolForOpencode(name: string, args: Record<string, unknown>, sessionId: string): Promise<ToolResult> {
-      if (name === 'register') return registerOpencode(sessionId, args)
-      const row = findSessionByClientSessionId(db, 'opencode', sessionId)
+    /**
+     * Execute a tool call for a per-call _meta-identified peer (OpenCode or
+     * Antigravity). Successful calls renew the active ownerless row's lease,
+     * excluding unregister, released rows, and superseded generations.
+     */
+    async function callToolForMetaSession(metaOpts: {
+      kind: 'opencode' | 'antigravity'
+      sessionId: string
+      name: string
+      args: Record<string, unknown>
+      notRegisteredError: string
+      onRegister: () => Promise<ToolResult>
+      onUnregisterCleanup?: (clientSessionId: string) => void
+    }): Promise<ToolResult> {
+      if (metaOpts.name === 'register') return metaOpts.onRegister()
+      const row = findSessionByClientSessionId(db, metaOpts.kind, metaOpts.sessionId)
       // Looking at who is around and leaving need no row, as for an unregistered Claude Code session.
-      if (!row && (name === 'list_sessions' || name === 'unregister')) return callTool(name, args, null)
-      if (!row) throw new Error(OPENCODE_NOT_REGISTERED)
-      const result = name === 'unregister' ? unregisterOpencode(row) : await callTool(name, args, row.id)
-      updateLastActivity(db, row.id)
-      updateLastSeen(db, row.id)
+      if (!row && (metaOpts.name === 'list_sessions' || metaOpts.name === 'unregister')) {
+        return callTool(metaOpts.name, metaOpts.args, null)
+      }
+      if (!row) throw new Error(metaOpts.notRegisteredError)
+      if (metaOpts.name === 'unregister') {
+        const released = releaseSessionIfGeneration(db, row.id, row.generation)
+        if (row.client_session_id) metaOpts.onUnregisterCleanup?.(row.client_session_id)
+        return textResult({
+          status: released ? 'released' : 'stale_ignored',
+          released_alias: released ? row.alias : null,
+        })
+      }
+      const result = await callTool(metaOpts.name, metaOpts.args, row.id)
+      const current = findSessionById(db, row.id)
+      if (
+        current &&
+        current.released_at === null &&
+        current.generation === row.generation &&
+        current.owner_token === null
+      ) {
+        updateLastActivity(db, row.id)
+        updateLastSeen(db, row.id)
+      }
       return result
+    }
+
+    /**
+     * An Antigravity top-level conversation registers itself via _meta.
+     * An active row keeps its generation unchanged on re-register (updating its
+     * alias if a new role is given); a missing or released row is created or
+     * revived with a fresh generation.
+     */
+    async function registerAntigravity(conversationId: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const rawRole = args.role
+      if (rawRole !== undefined && (typeof rawRole !== 'string' || rawRole.trim() === '')) {
+        throw new Error('role must be a non-empty string when provided')
+      }
+      const role = typeof rawRole === 'string' ? rawRole.trim() : null
+      const existing = findSessionByClientSessionId(db, 'antigravity', conversationId)
+      let rowId: string
+      if (existing) {
+        const targetAlias = role ?? existing.alias
+        if (targetAlias === null) {
+          throw new Error('role is required to register an antigravity session')
+        }
+        rowId = existing.id
+        if (role !== null && role !== existing.alias) {
+          setAliasWithCollisionCheck(db, rowId, role)
+        }
+      } else {
+        if (role === null) {
+          throw new Error('role is required to register an antigravity session')
+        }
+        rowId = registerClientSession(db, {
+          alias: role,
+          client_kind: 'antigravity',
+          client_session_id: conversationId,
+        }).id
+      }
+      updateLastActivity(db, rowId)
+      updateLastSeen(db, rowId)
+
+      const alias = findSessionById(db, rowId)?.alias ?? null
+      return textResult({ session_id: rowId, alias, anonymous: alias === null })
     }
 
     /**
@@ -1170,19 +1429,10 @@ export async function startServer(opts: {
       return textResult(responseBody)
     }
 
-    function unregisterOpencode(row: SessionRow): ToolResult {
-      const released = releaseSessionIfGeneration(db, row.id, row.generation)
-      if (row.client_session_id) opencodeTitleCheckedAt.delete(row.client_session_id)
-      return textResult({
-        status: released ? 'released' : 'stale_ignored',
-        released_alias: released ? row.alias : null,
-      })
-    }
-
     /**
      * The tools themselves. `callerId` is the row the call acts for (null
      * when the connection is not registered). register and unregister here
-     * bind and unbind this connection; OpenCode sessions have their own.
+     * bind and unbind this connection; OpenCode and Antigravity sessions have their own.
      */
     async function callTool(name: string, args: Record<string, unknown>, callerId: string | null): Promise<ToolResult> {
       if (name === 'register') {
@@ -1203,6 +1453,7 @@ export async function startServer(opts: {
             throw new Error('use either cc_session_id or client_kind + client_session_id')
           }
           if (clientKindArg === 'opencode') throw new Error(OPENCODE_KIND_IN_ARGUMENTS)
+          if (clientKindArg === 'antigravity') throw new Error(ANTIGRAVITY_KIND_IN_ARGUMENTS)
           if (typeof clientKindArg !== 'string' || !MCP_REGISTER_KINDS.includes(clientKindArg as ClientKind)) {
             throw new Error(`client_kind must be one of: ${MCP_REGISTER_KINDS.join(', ')}`)
           }
@@ -1633,21 +1884,50 @@ export async function startServer(opts: {
       if (!canonicalKind) {
         return new Response('Missing client_kind', { status: 400 })
       }
-      if (!HTTP_PEER_KINDS.includes(canonicalKind as ClientKind)) {
+      if (!POLL_KINDS.includes(canonicalKind as ClientKind)) {
         return new Response(
-          `Invalid client_kind; expected one of: ${HTTP_PEER_KINDS.join(', ')}`,
+          `Invalid client_kind; expected one of: ${POLL_KINDS.join(', ')}`,
           { status: 400 },
         )
       }
       clientKind = canonicalKind as ClientKind
       clientSessionId = canonicalSessionId
     }
+    const deliverRaw = url.searchParams.get('deliver')
+    const ownerTokenRaw = url.searchParams.get('owner_token')
+    const generationRaw = url.searchParams.get('generation')
+
+    if (deliverRaw !== null) {
+      if (deliverRaw !== '1') {
+        return Response.json({ error: 'deliver must be "1" when provided' }, { status: 400 })
+      }
+      if (clientKind !== 'antigravity') {
+        return Response.json({
+          error: 'deliver=1 is only supported for client_kind=antigravity',
+        }, { status: 400 })
+      }
+      if (ownerTokenRaw !== null || generationRaw !== null) {
+        return Response.json({
+          error: 'deliver=1 does not accept owner_token or generation',
+        }, { status: 400 })
+      }
+      const session = findSessionByClientSessionId(db, 'antigravity', clientSessionId)
+      if (!session || !session.alias) {
+        return Response.json({ status: 'no-session' })
+      }
+      updateLastSeen(db, session.id)
+      updateLastActivity(db, session.id)
+      const delivery = pendingDelivery(session)
+      return Response.json({
+        status: delivery ? 'unread' : 'empty',
+        generation: session.generation,
+        delivery,
+      })
+    }
+
     const timeoutRaw = url.searchParams.get('timeout_s') ?? '240'
     const parsed = parseInt(timeoutRaw, 10)
     const timeoutS = Math.min(Math.max(Number.isFinite(parsed) ? parsed : 240, 1), 250)
-
-    const ownerTokenRaw = url.searchParams.get('owner_token')
-    const generationRaw = url.searchParams.get('generation')
     if ((ownerTokenRaw === null) !== (generationRaw === null)) {
       return Response.json({
         error: 'owner_token and generation must be provided together',
@@ -1925,6 +2205,10 @@ export async function startServer(opts: {
         return handleMessageRead(req)
       }
 
+      if (url.pathname === '/messages/ack') {
+        return handleMessageAck(req)
+      }
+
       // Loopback listing for the line-gateway, which answers peer machines
       // asking who is online here.
       if (url.pathname === '/sessions') {
@@ -1987,7 +2271,7 @@ export async function startServer(opts: {
 
         if (isInit && !mcpSessionId) {
           // New MCP session: create transport + server
-          const transport = createMcpSession()
+          const transport = createMcpSession(initClientName(body))
 
           // Reconstruct a new Request with the body since we consumed it
           const newReq = new Request(req.url, {
