@@ -19,12 +19,14 @@ export const DEFAULT_KNOWN_PEERS_TIMEOUT_MS = 1_500
 export const DEFAULT_UI_PEER_SESSIONS_TIMEOUT_MS = 5_000
 
 const PEER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 
 export function isValidPeerName(name: unknown): name is string {
   return typeof name === 'string' && PEER_NAME_RE.test(name)
 }
 
 export function parsePeerTarget(target: string): PeerTarget | null {
+  if (CONTROL_CHAR_RE.test(target)) return null
   const colon = target.indexOf(':')
   if (colon <= 0) return null
   const peer = target.slice(0, colon)
@@ -55,6 +57,10 @@ export class PeerRelayError extends Error {
   }
 }
 
+const CONNECTION_NOT_ESTABLISHED_RE = /\b(?:ECONNREFUSED|ENOTFOUND)\b|Unable to connect/i
+const GATEWAY_REFUSED_RE = /^peer [a-z0-9][a-z0-9_-]{0,31} refused the envelope \(HTTP (\d{3})\)$/
+const GATEWAY_UNREACHABLE_RE = /^peer [a-z0-9][a-z0-9_-]{0,31} unreachable: (.+)$/s
+
 function isTimeoutLikeError(err: unknown): boolean {
   if (err && typeof err === 'object' && 'name' in err) {
     const name = String((err as { name: unknown }).name)
@@ -64,16 +70,47 @@ function isTimeoutLikeError(err: unknown): boolean {
   return /timed?\s*out|abort/i.test(msg)
 }
 
-function isUncertainGatewayStatus(status: number, errorMessage: string): boolean {
+/**
+ * True only when the error clearly happened before a TCP connection was
+ * established. Any drop after connecting (such as "The socket connection was
+ * closed unexpectedly" or connection reset) may happen after the request
+ * reached the peer and must stay uncertain.
+ */
+function isConnectionNotEstablished(err: unknown): boolean {
+  if (isTimeoutLikeError(err)) return false
+  const code = err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : ''
+  const msg = err instanceof Error ? err.message : String(err)
+  return CONNECTION_NOT_ESTABLISHED_RE.test(`${code} ${msg}`)
+}
+
+/**
+ * Allowlist for gateway non-2xx responses where the envelope is guaranteed not
+ * to have entered the remote inbox. Inspects only the local gateway's own
+ * `body.error` string — never the remote `detail` payload.
+ */
+function isUncertainGatewayStatus(status: number, rawGatewayError: string): boolean {
   // Local gateway validation / config / unknown-peer rejections never left this machine.
   if (status === 400 || status === 401 || status === 403 || status === 404 || status === 405 || status === 503) {
     return false
   }
   if (status === 502) {
-    // Remote gateway or remote Switchboard explicitly rejected the envelope with 4xx (e.g. 404 unknown alias, 401/403 bad signature).
-    if (/refused the envelope \(HTTP 4\d\d\)/.test(errorMessage)) return false
-    // Remote gateway could not be connected to (and did not time out waiting after sending).
-    if (/\bunreachable:/i.test(errorMessage) && !/timed?\s*out|abort/i.test(errorMessage)) return false
+    const refused = GATEWAY_REFUSED_RE.exec(rawGatewayError)
+    if (refused) {
+      const remoteCode = Number(refused[1])
+      // 409 means a replayed envelope id the peer has already seen; treat as uncertain.
+      if (remoteCode >= 400 && remoteCode < 500 && remoteCode !== 409) return false
+      // Cloudflare codes where the remote tunnel or origin never accepted a connection.
+      if (remoteCode === 521 || remoteCode === 523 || remoteCode === 530) return false
+      return true
+    }
+    const unreachable = GATEWAY_UNREACHABLE_RE.exec(rawGatewayError)
+    if (unreachable) {
+      const reason = unreachable[1]!
+      if (!/timed?\s*out|abort/i.test(reason) && CONNECTION_NOT_ESTABLISHED_RE.test(reason)) {
+        return false
+      }
+      return true
+    }
     return true
   }
   return true
@@ -102,7 +139,7 @@ export async function relayToPeer(
   } catch (err) {
     throw new PeerRelayError(
       `peer relay at ${relayUrl} unreachable: ${err instanceof Error ? err.message : String(err)}`,
-      { uncertain: isTimeoutLikeError(err) },
+      { uncertain: !isConnectionNotEstablished(err) },
     )
   }
   const text = await res.text()
@@ -115,6 +152,7 @@ export async function relayToPeer(
   } catch {}
   if (!res.ok) {
     const bodyObj = body ?? {}
+    const rawGatewayError = typeof bodyObj.error === 'string' ? bodyObj.error : ''
     let detail = ''
     if (typeof bodyObj.detail === 'object' && bodyObj.detail && 'error' in bodyObj.detail) {
       const outerErr = (bodyObj.detail as { error: unknown; detail?: unknown }).error
@@ -125,19 +163,29 @@ export async function relayToPeer(
       detail = ` (${outerErr}${innerErr})`
     }
     const known = Array.isArray(bodyObj.known_peers) ? `; known peers: ${bodyObj.known_peers.join(', ') || 'none'}` : ''
-    const errorMessage = `${typeof bodyObj.error === 'string' ? bodyObj.error : `peer relay returned HTTP ${res.status}`}${detail}${known}`
-    throw new PeerRelayError(errorMessage, { uncertain: isUncertainGatewayStatus(res.status, errorMessage) })
+    const errorMessage = `${rawGatewayError || `peer relay returned HTTP ${res.status}`}${detail}${known}`
+    throw new PeerRelayError(errorMessage, { uncertain: isUncertainGatewayStatus(res.status, rawGatewayError) })
   }
-  if (!body || body.ok === false || typeof body.envelope_id !== 'string' || body.envelope_id.trim() === '') {
+  const remote = (body?.remote && typeof body.remote === 'object' ? body.remote : null) as
+    | { switchboard?: { message_id?: unknown; delivered_notification?: unknown } }
+    | null
+  const remoteMessageId = remote?.switchboard?.message_id
+  if (
+    !body ||
+    body.ok !== true ||
+    typeof body.envelope_id !== 'string' ||
+    body.envelope_id.trim() === '' ||
+    typeof remoteMessageId !== 'string' ||
+    remoteMessageId.trim() === ''
+  ) {
     throw new PeerRelayError('peer relay returned an incomplete confirmation; delivery outcome is uncertain', {
       uncertain: true,
     })
   }
-  const remote = (body.remote && typeof body.remote === 'object' ? body.remote : {}) as { switchboard?: { delivered_notification?: unknown } }
   return {
     envelope_id: body.envelope_id,
     peer: String(body.peer ?? input.target.peer),
-    delivered_notification: remote.switchboard?.delivered_notification === true,
+    delivered_notification: remote?.switchboard?.delivered_notification === true,
   }
 }
 
@@ -221,17 +269,19 @@ export async function listPeerSessions(
     throw new PeerRelayError(`${typeof body.error === 'string' ? body.error : `peer relay returned HTTP ${res.status}`}${known}`)
   }
   const raw = Array.isArray(body.sessions) ? body.sessions as Array<Record<string, unknown>> : []
-  return {
-    peer,
-    sessions: raw
-      .filter(s => typeof s.alias === 'string' && s.alias)
-      .map(s => ({
-        alias: `${peer}:${s.alias as string}`,
-        client_kind: typeof s.client_kind === 'string' ? s.client_kind : 'unknown',
-        online: s.online === true,
-        last_activity: typeof s.last_activity === 'string' ? s.last_activity : '',
-        status: typeof s.status === 'string' ? s.status : null,
-        status_updated_at: typeof s.status_updated_at === 'string' ? s.status_updated_at : null,
-      })),
+  const sessions: PeerSessionPublic[] = []
+  for (const s of raw) {
+    if (typeof s.alias !== 'string') continue
+    const parsed = parsePeerTarget(`${peer}:${s.alias}`)
+    if (!parsed) continue
+    sessions.push({
+      alias: `${parsed.peer}:${parsed.alias}`,
+      client_kind: typeof s.client_kind === 'string' ? s.client_kind : 'unknown',
+      online: s.online === true,
+      last_activity: typeof s.last_activity === 'string' ? s.last_activity : '',
+      status: typeof s.status === 'string' ? s.status : null,
+      status_updated_at: typeof s.status_updated_at === 'string' ? s.status_updated_at : null,
+    })
   }
+  return { peer, sessions }
 }

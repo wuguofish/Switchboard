@@ -632,7 +632,7 @@ MCP `send` 另有一條規則：名字找到的那一列如果種類是 `externa
 
 - 用途：讓管理這台 Switchboard 的人一次對多個 session 說明同一件事、看回信、註銷還掛在名冊上的列。
 - **人的寄件列**：種類 `human`，名字取自 `SWITCHBOARD_HUMAN_NAME`（沒設是 `human`），沒有 identity，第一次寄信時建立。它不出現在 `list_sessions` 與 `GET /sessions`，也不會被第 8 節的閒置釋放收走，所以 session 隔幾天再回信仍找得到這個名字。`human` 不能經 `/register`、MCP `register`、`/poll` 取得。這個名字已經有別種同伴在用時，操作台不搶，寄信被拒並請使用者換名字。
-- **名冊與跨機收件人**：本機名冊列出所有沒被釋放、種類不是 `external` 也不是 `human` 的列，在線的排前面；本機為 0 列時仍顯示寄信表單。頁面另以短逾時向本機 line-gateway 查 `GET /peer/peers`（連不上或舊版回 404 時平滑降級為不顯示機器按鈕），可透過同一表單的 `POST /ui/peers`（欄位 `load_peer`／`hide_peer`）按需載入或收起指定遠端機器的線上名冊並完整保留草稿；亦可在手填欄 `peer_extra` 以**一行一個 `<peer>:<alias>`** 指定跨機收件人。
+- **名冊與跨機收件人**：本機名冊列出所有沒被釋放、種類不是 `external` 也不是 `human` 的列，在線的排前面；本機為 0 列時仍顯示寄信表單。頁面另以短逾時向本機 line-gateway 查 `GET /peer/peers`（連不上或舊版回 404 時平滑降級為不顯示機器按鈕），可透過同一表單的 `POST /ui/peers`（欄位 `load_peer`／`hide_peer`）按需載入或收起指定遠端機器的線上名冊並完整保留草稿（收起某台名冊時已勾選的對象會轉列於手填欄，不隱藏也不遺失）；亦可在手填欄 `peer_extra` 以**一行一個 `<peer>:<alias>`** 指定跨機收件人（`<peer>:<alias>` 不允許換行與控制字元）。
 - **寄信**（`POST /ui/send`，表單欄位 `message`、本機 `to`＝列 id、本機 `kind`、跨機勾選 `peer_to`、跨機手填 `peer_extra`）：本機收件人是勾選的列加上勾選種類的所有**本機**名冊列（含離線的），種類預設都不勾且不套用於遠端名冊；跨機收件人（`peer_to` ∪ `peer_extra`）固定經 `relayToPeer` 並行轉送（帶 `from_alias: SWITCHBOARD_HUMAN_NAME`、`from_kind: "human"`），不回頭查本機。
   - 總收件人只有一位時保留原文；超過一位時，內容為使用者原文後空一行加 `[Switchboard: this mail was sent to <名字>, <名字>…]`（包含本機與跨機原訂收件人）。
   - 內容是空的、超過 20000 字、沒有任何收件人、勾到的本機列已不在名冊上、跨機地址格式不合、或名字被別種同伴佔用：整批零投遞，回 400 並原樣保留草稿。

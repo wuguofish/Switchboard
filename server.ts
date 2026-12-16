@@ -332,6 +332,7 @@ export async function startServer(opts: {
    * reachable through their own MCP connection or /poll.
    */
   codexWsUrl?: string
+  codexClient?: CodexAppServer
   /**
    * Path of the OpenCode background service's service.json. With it, mail
    * for an opencode peer is queued as a turn on its session and opencode rows
@@ -349,14 +350,14 @@ export async function startServer(opts: {
   const sessionsDir = opts.sessionsDir ?? defaultSessionsDir()
   const peerRelayUrl = opts.peerRelayUrl ?? process.env.SWITCHBOARD_PEER_RELAY_URL ?? DEFAULT_PEER_RELAY_URL
   const humanName = (opts.humanName ?? process.env.SWITCHBOARD_HUMAN_NAME ?? '').trim() || DEFAULT_HUMAN_NAME
-  const codex: CodexAppServer | null = opts.codexWsUrl
+  const codex: CodexAppServer | null = opts.codexClient ?? (opts.codexWsUrl
     ? connectCodexAppServer(opts.codexWsUrl, {
         onThreadName: (threadId, name) => {
           const row = findSessionByClientSessionId(db, 'codex', threadId)
           if (row) followProductName(row.id, name, 'Codex thread name')
         },
       })
-    : null
+    : null)
   const opencode: OpencodeServer | null = opts.opencodeServiceFile ? connectOpencodeService(opts.opencodeServiceFile) : null
   const opencodeMirrorIntervalMs = opts.opencodeMirrorIntervalMs ?? OPENCODE_MIRROR_INTERVAL_MS
 
@@ -962,16 +963,20 @@ export async function startServer(opts: {
     if (!to) return Response.json({ error: 'to is required' }, { status: 400 })
     if (!message) return Response.json({ error: 'message is required' }, { status: 400 })
 
+    let senderId: string
+    let sender: SessionRow | null
+    let targetId: string
+    let message_id: string
     try {
-      const senderId = getOrCreateExternalSender(from)
-      const sender = findSessionById(db, senderId)
+      senderId = getOrCreateExternalSender(from)
+      sender = findSessionById(db, senderId)
       const parsedFromKind = parseOptionalFromKind(body.from_kind)
       const from_kind =
         parsedFromKind && sender?.client_kind === 'external' && parsePeerTarget(from) !== null
           ? parsedFromKind
           : null
-      const targetId = await resolveRecipient(to)
-      const message_id = insertMessage(db, {
+      targetId = await resolveRecipient(to)
+      message_id = insertMessage(db, {
         sender_id: senderId,
         recipient_id: targetId,
         broadcast_id: null,
@@ -979,6 +984,12 @@ export async function startServer(opts: {
         via_external_send: true,
         from_kind,
       })
+    } catch (e) {
+      return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 })
+    }
+
+    let delivered_notification = false
+    try {
       const pushed = registry.pushNotification(targetId, {
         sender_alias: sender?.alias ?? null,
         sender_id: senderId,
@@ -987,14 +998,14 @@ export async function startServer(opts: {
       waiters.notify(targetId)
       const recipient = findSessionById(db, targetId)
       const woke = await wakeIfUnwatched(recipient)
-      return Response.json({
-        message_id,
-        delivered_notification:
-          woke || pushed || (recipient ? isSessionOnline(recipient, registry, waiters) : false),
-      })
-    } catch (e) {
-      return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 })
+      delivered_notification =
+        woke || pushed || (recipient ? isSessionOnline(recipient, registry, waiters) : false)
+    } catch (err) {
+      process.stderr.write(
+        `switchboard: /external/send post-insert notify failed for ${to}: ${err instanceof Error ? err.message : String(err)}\n`,
+      )
     }
+    return Response.json({ message_id, delivered_notification })
   }
 
   // --- Browser console (/ui) ---
@@ -1109,24 +1120,31 @@ export async function startServer(opts: {
     const loadPeerRaw = form.get('load_peer')
     const hidePeerRaw = form.get('hide_peer')
     const loaded = new Set(draft.loaded_peers ?? [])
-    let peerTargets = draft.peer_targets ?? []
 
     if (typeof loadPeerRaw === 'string' && isValidPeerName(loadPeerRaw.trim())) {
       loaded.add(loadPeerRaw.trim())
     }
     if (typeof hidePeerRaw === 'string' && hidePeerRaw.trim() !== '') {
-      const hidden = hidePeerRaw.trim()
-      loaded.delete(hidden)
-      const prefix = `${hidden}:`
-      peerTargets = peerTargets.filter((target) => !target.startsWith(prefix))
+      loaded.delete(hidePeerRaw.trim())
+    }
+
+    const validTargets: string[] = []
+    const invalidTargets: string[] = []
+    for (const raw of draft.peer_targets ?? []) {
+      const parsed = parsePeerTarget(raw)
+      if (parsed) validTargets.push(`${parsed.peer}:${parsed.alias}`)
+      else invalidTargets.push(raw)
     }
 
     const nextDraft: SendDraft = {
       ...draft,
-      peer_targets: peerTargets,
+      ...(validTargets.length > 0 ? { peer_targets: validTargets } : { peer_targets: undefined }),
       loaded_peers: [...loaded].slice(0, MAX_LOADED_PEERS),
     }
-    return uiPageResponse(renderConsolePage(await consoleView({ draft: nextDraft })))
+    const notice = invalidTargets.length > 0
+      ? { ok: false, text: `跨機收件人格式不對，已略過：${invalidTargets.join('、')}` }
+      : undefined
+    return uiPageResponse(renderConsolePage(await consoleView({ notice, draft: nextDraft })))
   }
 
   async function handleConsoleSend(form: FormData): Promise<Response> {
@@ -1143,8 +1161,9 @@ export async function startServer(opts: {
 
     const localRecipients = draftRecipients(draft, sessions)
     const remoteTargets = resolvedPeers.targets
-    if (draft.message === '') return refusedSend(draft, '信的內容是空的，沒有寄。')
-    if (draft.message.length > MESSAGE_MAX_LENGTH) return refusedSend(draft, `信超過 ${MESSAGE_MAX_LENGTH} 個字，沒有寄。`)
+    const messageBody = draft.message.trim()
+    if (messageBody === '') return refusedSend(draft, '信的內容是空的，沒有寄。')
+    if (messageBody.length > MESSAGE_MAX_LENGTH) return refusedSend(draft, `信超過 ${MESSAGE_MAX_LENGTH} 個字，沒有寄。`)
     if (localRecipients.length + remoteTargets.length === 0) {
       return refusedSend(draft, '沒有勾收件人，也沒有填跨機收件人，信沒有寄。')
     }
@@ -1162,7 +1181,7 @@ export async function startServer(opts: {
       ...remoteTargets.map((item) => item.address),
     ]
     const toMany = allRecipientNames.length > 1
-    const outboundContent = withRecipientList(draft.message, allRecipientNames)
+    const outboundContent = withRecipientList(messageBody, allRecipientNames)
 
     if (localRecipients.length > 0) {
       const recipientIds = localRecipients.map((session) => session.id)

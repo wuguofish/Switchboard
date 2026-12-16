@@ -15,6 +15,9 @@ describe('parsePeerTarget', () => {
     expect(parsePeerTarget(':x')).toBeNull()
     expect(parsePeerTarget('home:')).toBeNull()
     expect(parsePeerTarget('Home Office:x')).toBeNull()
+    expect(parsePeerTarget('home:alice\nhome:bob')).toBeNull()
+    expect(parsePeerTarget('home:alice\rbob')).toBeNull()
+    expect(parsePeerTarget('home:alice\x00bob')).toBeNull()
   })
 })
 
@@ -23,14 +26,16 @@ describe('relayToPeer', () => {
     let seen: unknown
     const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
       seen = JSON.parse(init!.body as string)
-      return Response.json({ ok: true, envelope_id: 'env-1', peer: 'home', remote: { switchboard: { delivered_notification: true } } })
+      return Response.json({ ok: true, envelope_id: 'env-1', peer: 'home', remote: { switchboard: { message_id: 'msg-1', delivered_notification: true } } })
     }) as typeof fetch
     const result = await relayToPeer('http://gw/', { target: { peer: 'home', alias: 'docs-writer' }, from_alias: '總機', content: 'hi' }, fetchImpl)
     expect(seen).toEqual({ to_peer: 'home', to_alias: 'docs-writer', from_alias: '總機', content: 'hi' })
     expect(result).toEqual({ envelope_id: 'env-1', peer: 'home', delivered_notification: true })
 
-    await relayToPeer('http://gw/', { target: { peer: 'home', alias: 'docs-writer' }, from_alias: '小煜', from_kind: 'antigravity', content: 'yo' }, fetchImpl)
-    expect(seen).toEqual({ to_peer: 'home', to_alias: 'docs-writer', from_alias: '小煜', from_kind: 'antigravity', content: 'yo' })
+    const sleepingFetch = (async () =>
+      Response.json({ ok: true, envelope_id: 'env-2', peer: 'home', remote: { switchboard: { message_id: 'msg-2', delivered_notification: false } } })) as unknown as typeof fetch
+    const sleeping = await relayToPeer('http://gw/', { target: { peer: 'home', alias: 'docs-writer' }, from_alias: 'operator', from_kind: 'human', content: 'yo' }, sleepingFetch)
+    expect(sleeping).toEqual({ envelope_id: 'env-2', peer: 'home', delivered_notification: false })
   })
 
   test('turns gateway errors into one readable message', async () => {
@@ -74,13 +79,52 @@ describe('relayToPeer', () => {
       Response.json({ error: 'peer home unreachable: ECONNREFUSED' }, { status: 502 })) as unknown as typeof fetch)
     expect(remoteConnRefused.uncertain).toBe(false)
 
+    const remoteUnableToConnect = await catchRelay((async () =>
+      Response.json({ error: 'peer home unreachable: Unable to connect. Is the computer able to access the url?' }, { status: 502 })) as unknown as typeof fetch)
+    expect(remoteUnableToConnect.uncertain).toBe(false)
+
+    const localUnableToConnect = await catchRelay((async () => {
+      throw new Error('Unable to connect. Is the computer able to access the url?')
+    }) as unknown as typeof fetch)
+    expect(localUnableToConnect.uncertain).toBe(false)
+
+    // Cloudflare offline tunnel / down origin codes -> definitely never reached the peer
+    for (const code of [521, 523, 530]) {
+      const cfDown = await catchRelay((async () =>
+        Response.json({ error: `peer home refused the envelope (HTTP ${code})` }, { status: 502 })) as unknown as typeof fetch)
+      expect(cfDown.uncertain).toBe(false)
+    }
+
+    // Remote 409 (replayed envelope) and 502/503/504/522/524 may happen after the peer Switchboard accepted the mail
+    for (const code of [409, 502, 503, 504, 522, 524]) {
+      const remoteAmbiguous = await catchRelay((async () =>
+        Response.json({ error: `peer home refused the envelope (HTTP ${code})` }, { status: 502 })) as unknown as typeof fetch)
+      expect(remoteAmbiguous.uncertain).toBe(true)
+    }
+
+    // Remote detail containing "unreachable: ECONNREFUSED" or "HTTP 404" must not trick the allowlist
+    const spoofedDetail = await catchRelay((async () =>
+      Response.json({
+        error: 'peer home refused the envelope (HTTP 502)',
+        detail: { error: 'peer home unreachable: ECONNREFUSED; refused the envelope (HTTP 404)' },
+      }, { status: 502 })) as unknown as typeof fetch)
+    expect(spoofedDetail.uncertain).toBe(true)
+
+    // Mid-flight socket drop / connection reset (gateway -> peer, and local -> gateway) -> uncertain!
+    for (const drop of ['The socket connection was closed unexpectedly.', 'read ECONNRESET', 'connection reset by peer']) {
+      const remoteDrop = await catchRelay((async () =>
+        Response.json({ error: `peer home unreachable: ${drop}` }, { status: 502 })) as unknown as typeof fetch)
+      expect(remoteDrop.uncertain).toBe(true)
+
+      const localDrop = await catchRelay((async () => {
+        throw new Error(drop)
+      }) as unknown as typeof fetch)
+      expect(localDrop.uncertain).toBe(true)
+    }
+
     const remoteTimeout = await catchRelay((async () =>
       Response.json({ error: 'peer home unreachable: The operation timed out.' }, { status: 502 })) as unknown as typeof fetch)
     expect(remoteTimeout.uncertain).toBe(true)
-
-    const remote502 = await catchRelay((async () =>
-      Response.json({ error: 'peer home refused the envelope (HTTP 502)' }, { status: 502 })) as unknown as typeof fetch)
-    expect(remote502.uncertain).toBe(true)
 
     const localTimeout = await catchRelay((async () => {
       const err = new Error('The operation was aborted due to timeout')
@@ -90,8 +134,16 @@ describe('relayToPeer', () => {
     expect(localTimeout.uncertain).toBe(true)
 
     const missingEnvelopeId = await catchRelay((async () =>
-      Response.json({ ok: true, peer: 'home' }, { status: 200 })) as unknown as typeof fetch)
+      Response.json({ ok: true, peer: 'home', remote: { switchboard: { message_id: 'msg-1' } } }, { status: 200 })) as unknown as typeof fetch)
     expect(missingEnvelopeId.uncertain).toBe(true)
+
+    const missingRemoteReceipt = await catchRelay((async () =>
+      Response.json({ ok: true, envelope_id: 'env-1', peer: 'home', remote: 'accepted text without message_id' }, { status: 200 })) as unknown as typeof fetch)
+    expect(missingRemoteReceipt.uncertain).toBe(true)
+
+    const emptyMessageId = await catchRelay((async () =>
+      Response.json({ ok: true, envelope_id: 'env-1', peer: 'home', remote: { switchboard: { message_id: '  ' } } }, { status: 200 })) as unknown as typeof fetch)
+    expect(emptyMessageId.uncertain).toBe(true)
   })
 })
 
@@ -107,11 +159,22 @@ describe('listKnownPeers', () => {
     expect(await listKnownPeers('http://gw', downGw)).toEqual({ available: false, self: null, peers: [] })
   })
 
-  test('listPeerSessions rejects an invalid peer name before touching fetch', async () => {
+  test('listPeerSessions rejects an invalid peer name and drops remote aliases containing newlines', async () => {
     let called = false
     const spy = (async () => { called = true; return Response.json({}) }) as unknown as typeof fetch
     await expect(listPeerSessions('http://gw', 'Bad Peer', spy)).rejects.toThrow('invalid peer name')
     expect(called).toBe(false)
+
+    const withNewline = (async () => Response.json({
+      peer: 'home',
+      sessions: [
+        { alias: 'valid-worker', client_kind: 'codex', online: true, last_activity: '' },
+        { alias: 'bad\nhome:injected', client_kind: 'codex', online: true, last_activity: '' },
+        { alias: 'bad\rreturn', client_kind: 'codex', online: true, last_activity: '' },
+      ],
+    })) as unknown as typeof fetch
+    const listed = await listPeerSessions('http://gw', 'home', withNewline)
+    expect(listed.sessions.map((s) => s.alias)).toEqual(['home:valid-worker'])
   })
 })
 
@@ -123,7 +186,7 @@ describe('send tool with a <peer>:<alias> target', () => {
 
   beforeEach(async () => {
     relayCalls = []
-    relayAnswer = () => Response.json({ ok: true, envelope_id: 'env-7', peer: 'home', remote: { switchboard: { delivered_notification: false } } })
+    relayAnswer = () => Response.json({ ok: true, envelope_id: 'env-7', peer: 'home', remote: { switchboard: { message_id: 'msg-7', delivered_notification: false } } })
     const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
       relayCalls.push({ url: String(url), body: JSON.parse(init!.body as string) })
       return relayAnswer()

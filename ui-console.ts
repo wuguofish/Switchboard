@@ -201,7 +201,7 @@ export function parseSendForm(form: FormData): SendDraft {
   const normalizedExtra = typeof peerExtra === 'string' ? peerExtra.replace(/\r\n/g, '\n').trim() : ''
   const loadedPeers = [...new Set(formStrings(form, 'loaded_peer').map((v) => v.trim()).filter(isValidPeerName))]
   return {
-    message: typeof message === 'string' ? message.replace(/\r\n/g, '\n').trim() : '',
+    message: typeof message === 'string' ? message.replace(/\r\n/g, '\n') : '',
     session_ids: [...new Set(formStrings(form, 'to'))],
     kinds: [...new Set(formStrings(form, 'kind'))],
     ...(peerTargets.length > 0 ? { peer_targets: peerTargets } : {}),
@@ -364,8 +364,15 @@ function peerSectionHtml(view: ConsoleView): string {
   }
 
   const draftTargets = view.draft?.peer_targets ?? []
-  const tickedOnCards = new Set(draftTargets.filter((addr) => visibleRemoteAddresses.has(addr)))
-  const fallbackTargets = draftTargets.filter((addr) => !visibleRemoteAddresses.has(addr))
+  const tickedOnCards = new Set<string>()
+  const fallbackTargets: string[] = []
+  for (const raw of draftTargets) {
+    const parsed = parsePeerTarget(raw)
+    if (!parsed) continue
+    const canonical = `${parsed.peer}:${parsed.alias}`
+    if (visibleRemoteAddresses.has(canonical)) tickedOnCards.add(canonical)
+    else fallbackTargets.push(canonical)
+  }
   const existingExtraLines = parsePeerExtraLines(view.draft?.peer_extra ?? '')
   const mergedExtra = [...new Set([...fallbackTargets, ...existingExtraLines])].join('\n')
 

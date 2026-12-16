@@ -34,7 +34,7 @@ describe('console form and page', () => {
       session({ id: 'd', alias: 'delta', kind: 'antigravity' }),
     ]
     const draft = parseSendForm(form([['message', '  hi\r\nthere  '], ['to', 'a'], ['to', 'b'], ['to', 'a'], ['kind', 'codex']]))
-    expect(draft).toEqual({ message: 'hi\nthere', session_ids: ['a', 'b'], kinds: ['codex'] })
+    expect(draft).toEqual({ message: '  hi\nthere  ', session_ids: ['a', 'b'], kinds: ['codex'] })
     expect(draftRecipients(draft, sessions).map((s) => s.alias)).toEqual(['alpha', 'beta', 'gamma'])
   })
 
@@ -405,7 +405,7 @@ describe('cross-machine console flows', () => {
       ok: true,
       envelope_id: `env-${relaySent.length}`,
       peer: body.to_peer,
-      remote: { switchboard: { delivered_notification: true } },
+      remote: { switchboard: { message_id: `msg-${relaySent.length}`, delivered_notification: true } },
     })
 
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -471,16 +471,17 @@ describe('cross-machine console flows', () => {
 
     expect((await post('/ui/peers', [['load_peer', 'home']], { origin: 'https://evil.example' })).status).toBe(403)
 
-    // Load home while holding a half-written draft + local tick
+    // Load home while holding an indented draft + local tick
+    const indentedMessage = '    const x = 1\r\n  const y = 2'
     const loadedHome = await post('/ui/peers', [
-      ['message', '寫到一半的信'],
+      ['message', indentedMessage],
       ['to', localId],
       ['peer_extra', 'cabin:manual peer'],
       ['load_peer', 'home'],
     ])
     expect(loadedHome.status).toBe(200)
     const homeHtml = await loadedHome.text()
-    expect(homeHtml).toContain('>寫到一半的信</textarea>')
+    expect(homeHtml).toContain('>    const x = 1\n  const y = 2</textarea>')
     expect(homeHtml).toContain(`name="to" value="${localId}" checked`)
     expect(homeHtml).toContain('>cabin:manual peer</textarea>')
     expect(homeHtml).toContain('name="peer_to" value="home:docs writer, v2:sub"')
@@ -488,7 +489,7 @@ describe('cross-machine console flows', () => {
 
     // Load send-only peer ingest while keeping home ticked: ingest shows a calm inline notice, home stays ticked!
     const loadedBoth = await post('/ui/peers', [
-      ['message', '寫到一半的信'],
+      ['message', '    const x = 1\n  const y = 2'],
       ['to', localId],
       ['loaded_peer', 'home'],
       ['peer_to', 'home:docs writer, v2:sub'],
@@ -499,9 +500,9 @@ describe('cross-machine console flows', () => {
     expect(bothHtml).toContain('name="peer_to" value="home:docs writer, v2:sub" checked')
     expect(bothHtml).toContain('查不到 <strong>ingest</strong> 的線上名冊')
 
-    // Hiding home removes home's roster and clears its hidden checkbox
+    // Hiding home removes home's roster and visibly moves the ticked recipient into peer_extra so it is never lost
     const hiddenHome = await post('/ui/peers', [
-      ['message', '寫到一半的信'],
+      ['message', '    const x = 1\n  const y = 2'],
       ['loaded_peer', 'home'],
       ['loaded_peer', 'ingest'],
       ['peer_to', 'home:docs writer, v2:sub'],
@@ -509,7 +510,8 @@ describe('cross-machine console flows', () => {
     ])
     const hiddenHtml = await hiddenHome.text()
     expect(hiddenHtml).not.toContain('name="peer_to" value="home:docs writer, v2:sub"')
-    expect(hiddenHtml).not.toContain('home:docs writer, v2:sub</textarea>')
+    expect(hiddenHtml).toContain('>home:docs writer, v2:sub</textarea>')
+    expect(hiddenHtml).toContain('>    const x = 1\n  const y = 2</textarea>')
   })
 
   test('kind group-pick stays local-only, and cross-machine fields force relay even when a local alias matches', async () => {
@@ -562,7 +564,7 @@ describe('cross-machine console flows', () => {
 
     peerSendAnswer = (body) => {
       if (body.to_alias === 'ok-peer') {
-        return Response.json({ ok: true, envelope_id: 'env-ok', peer: 'home', remote: { switchboard: { delivered_notification: true } } })
+        return Response.json({ ok: true, envelope_id: 'env-ok', peer: 'home', remote: { switchboard: { message_id: 'msg-ok', delivered_notification: true } } })
       }
       if (body.to_alias === 'missing-peer') {
         return Response.json({
@@ -670,6 +672,113 @@ describe('cross-machine console flows', () => {
     const sendHtml = await sendRes.text()
     expect(sendHtml).not.toContain('<script>')
     expect(sendHtml).not.toContain('<img')
+  })
+
+  test('newline-bearing addresses cannot split into two recipients via cards, /ui/peers, 400 drafts, or inbox reply links', async () => {
+    // 1) Remote roster session with embedded newline is dropped before rendering cards
+    peerSessionsAnswer = () => Response.json({
+      peer: 'home',
+      sessions: [
+        { alias: 'clean-worker', client_kind: 'codex', online: true, last_activity: '' },
+        { alias: 'alice\nhome:bob', client_kind: 'codex', online: true, last_activity: '' },
+      ],
+    })
+    const loadedHtml = await (await post('/ui/peers', [['load_peer', 'home']])).text()
+    expect(loadedHtml).toContain('value="home:clean-worker"')
+    expect(loadedHtml).not.toContain('alice')
+    expect(loadedHtml).not.toContain('home:bob')
+
+    // 2) Crafted peer_to with newline on POST /ui/peers warns and never populates peer_extra as two lines
+    const peersPost = await post('/ui/peers', [
+      ['message', 'draft'],
+      ['peer_to', 'home:alice\nhome:bob'],
+      ['load_peer', 'home'],
+    ])
+    const peersPostHtml = await peersPost.text()
+    expect(peersPostHtml).toContain('跨機收件人格式不對，已略過')
+    expect(peersPostHtml).not.toContain('>home:alice\nhome:bob</textarea>')
+    expect(peersPostHtml).toContain('placeholder="例如：&#10;home:docs-writer&#10;office:release bot"></textarea>')
+
+    // 3) Crafted peer_to with newline on POST /ui/send returns 400 and never populates peer_extra as two lines
+    const sendPost = await post('/ui/send', [
+      ['message', 'draft'],
+      ['peer_to', 'home:alice\nhome:bob'],
+    ])
+    expect(sendPost.status).toBe(400)
+    const sendPostHtml = await sendPost.text()
+    expect(sendPostHtml).toContain('格式不對')
+    expect(sendPostHtml).not.toContain('>home:alice\nhome:bob</textarea>')
+    expect(sendPostHtml).toContain('placeholder="例如：&#10;home:docs-writer&#10;office:release bot"></textarea>')
+    expect(relaySent).toHaveLength(0)
+
+    // 4) Mail in the inbox whose sender_alias contains a newline never renders a reply link
+    const local = await connect('alpha')
+    await post('/ui/send', [['message', 'boot'], ['kind', 'claude_code']])
+    await local.callTool({ name: 'read_messages', arguments: {} })
+    const badFromRes = await fetch(`${PEER_BASE}/external/send`, {
+      method: 'POST',
+      body: JSON.stringify({ from: 'home:alice\nhome:bob', to: 'operator', message: 'hi', from_kind: 'codex' }),
+    })
+    const badFromId = ((await badFromRes.json()) as { message_id: string }).message_id
+    const badMailHtml = await (await fetch(`${PEER_BASE}/ui/inbox/mail?id=${badFromId}`)).text()
+    expect(badMailHtml).not.toContain('跨機回信給')
+    expect(badMailHtml).not.toContain('href="/ui?peer=')
+  })
+
+  test('/external/send still returns HTTP 200 with message_id when post-insert wake throws', async () => {
+    const WAKE_PORT = 19953
+    const WAKE_BASE = `http://127.0.0.1:${WAKE_PORT}`
+    let throwOnWake = false
+    const wakeHandle = await startServer({
+      port: WAKE_PORT,
+      dbPath: ':memory:',
+      sessionsDir: mkdtempSync(join(tmpdir(), 'sb-wake-throw-')),
+      peerRelayUrl: 'http://127.0.0.1:1',
+      codexClient: {
+        async startThread() { return 'th-1' },
+        async startTurn() {},
+        async threadName() {
+          if (throwOnWake) throw new Error('boom inside post-insert wake')
+          return null
+        },
+        async loadedThreadIds() { return [] },
+        releaseThread() {},
+        stop() {},
+      },
+    })
+    const codexPeer = new Client({ name: 'codex-peer', version: '0' })
+    try {
+      await codexPeer.connect(new StreamableHTTPClientTransport(new URL(`${WAKE_BASE}/mcp`)))
+      await codexPeer.callTool({
+        name: 'register',
+        arguments: { role: 'codex-target', client_kind: 'codex', client_session_id: 'th-target' },
+      })
+      throwOnWake = true
+
+      const res = await fetch(`${WAKE_BASE}/external/send`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ from: 'home:sender', to: 'codex-target', message: 'stored despite wake throw', from_kind: 'claude_code' }),
+      })
+      expect(res.status).toBe(200)
+      const body = await res.json() as { message_id: string; delivered_notification: boolean }
+      expect(typeof body.message_id).toBe('string')
+      expect(body.message_id.length).toBeGreaterThan(0)
+      expect(body.delivered_notification).toBe(false)
+
+      const unread = JSON.parse(text(await codexPeer.callTool({ name: 'read_messages', arguments: {} }))).messages
+      expect(unread).toHaveLength(1)
+      expect(unread[0]).toMatchObject({
+        id: body.message_id,
+        sender_alias: 'home:sender',
+        sender_kind: 'claude_code',
+        via: 'peer',
+        content: 'stored despite wake throw',
+      })
+    } finally {
+      await codexPeer.close().catch(() => {})
+      await wakeHandle.stop()
+    }
   })
 })
 
