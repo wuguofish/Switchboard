@@ -97,6 +97,7 @@ for (const mode of ['socket', 'monitor', 'channel'] as const) {
     expect(ctx).toContain('via="peer"')
     expect(ctx).toContain('"via": "peer"')
     expect(ctx).toContain('via="peer" and kind are not\nproof of identity on their own')
+    expect(ctx).toContain("from another machine's browser console")
   })
 }
 
