@@ -351,11 +351,329 @@ describe('console and the sessions it touches', () => {
     expect(await (await fetch(`${BASE}/ui`)).text()).not.toContain('to my peers')
   })
 
-  test('a peer cannot report its sender as human', async () => {
+  test('a peer can report its sender as human with via="peer", while local /external/send under human still carries sender_notice', async () => {
     const alpha = await connect('alpha')
-    await fetch(`${BASE}/external/send`, { method: 'POST', body: JSON.stringify({ from: 'office:someone', to: 'alpha', message: 'x', from_kind: 'human' }) })
-    const [mail] = JSON.parse(text(await alpha.callTool({ name: 'read_messages', arguments: {} }))).messages
-    expect(mail.sender_kind).toBe('external')
-    expect(mail.via).toBeUndefined()
+    await post('/ui/send', [['message', 'init'], ['kind', 'claude_code']])
+    await alpha.callTool({ name: 'read_messages', arguments: {} })
+
+    await fetch(`${BASE}/external/send`, { method: 'POST', body: JSON.stringify({ from: 'office:remote-operator', to: 'alpha', message: 'from remote console', from_kind: 'human' }) })
+    const [remoteHuman] = JSON.parse(text(await alpha.callTool({ name: 'read_messages', arguments: {} }))).messages
+    expect(remoteHuman).toMatchObject({
+      sender_alias: 'office:remote-operator',
+      sender_kind: 'human',
+      via: 'peer',
+      content: 'from remote console',
+    })
+    expect(remoteHuman.sender_notice).toBeUndefined()
+
+    await fetch(`${BASE}/external/send`, { method: 'POST', body: JSON.stringify({ from: 'operator', to: 'alpha', message: 'local spoof', from_kind: 'human' }) })
+    const [localSpoof] = JSON.parse(text(await alpha.callTool({ name: 'read_messages', arguments: {} }))).messages
+    expect(localSpoof.sender_kind).toBe('human')
+    expect(localSpoof.via).toBeUndefined()
+    expect(typeof localSpoof.sender_notice).toBe('string')
   })
 })
+
+describe('cross-machine console flows', () => {
+  const PEER_PORT = 19952
+  const PEER_BASE = `http://127.0.0.1:${PEER_PORT}`
+  const PEER_ORIGIN = { origin: PEER_BASE }
+  let handle: ServerHandle
+  const clients: Client[] = []
+
+  let knownPeersAnswer: () => Response
+  let peerSessionsAnswer: (peer: string) => Promise<Response> | Response
+  let peerSendAnswer: (body: { to_peer: string; to_alias: string; from_alias: string; from_kind?: string; content: string }) => Promise<Response> | Response
+  let relaySent: Array<{ to_peer: string; to_alias: string; from_alias: string; from_kind?: string; content: string }>
+
+  beforeEach(async () => {
+    relaySent = []
+    knownPeersAnswer = () => Response.json({ self: 'office', peers: ['home', 'ingest'] })
+    peerSessionsAnswer = (peer: string) => {
+      if (peer === 'home') {
+        return Response.json({
+          peer: 'home',
+          sessions: [
+            { alias: 'docs writer, v2:sub', client_kind: 'codex', online: true, last_activity: '2026-12-16T12:30:00+08:00', status: '整理文件中' },
+            { alias: 'release-bot', client_kind: 'claude_code', online: true, last_activity: '' },
+          ],
+        })
+      }
+      return Response.json({ error: `peer ${peer} refused the query (HTTP 404)` }, { status: 502 })
+    }
+    peerSendAnswer = (body) => Response.json({
+      ok: true,
+      envelope_id: `env-${relaySent.length}`,
+      peer: body.to_peer,
+      remote: { switchboard: { delivered_notification: true } },
+    })
+
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const u = new URL(String(input))
+      if (u.pathname === '/peer/peers') return knownPeersAnswer()
+      if (u.pathname === '/peer/sessions') return await peerSessionsAnswer(u.searchParams.get('peer') ?? '')
+      if (u.pathname === '/peer/send') {
+        const parsed = JSON.parse(String(init?.body ?? '{}'))
+        relaySent.push(parsed)
+        return await peerSendAnswer(parsed)
+      }
+      return new Response('Not Found', { status: 404 })
+    }) as typeof fetch
+
+    handle = await startServer({
+      port: PEER_PORT,
+      dbPath: ':memory:',
+      sessionsDir: mkdtempSync(join(tmpdir(), 'sb-console-peer-')),
+      peerRelayUrl: 'http://gw',
+      humanName: 'operator',
+      fetchImpl,
+    })
+  })
+
+  afterEach(async () => {
+    for (const client of clients.splice(0)) await client.close().catch(() => {})
+    await handle.stop()
+  })
+
+  async function connect(role: string): Promise<Client> {
+    const client = new Client({ name: 'test', version: '0' })
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${PEER_BASE}/mcp`)))
+    await client.callTool({ name: 'register', arguments: { role } })
+    clients.push(client)
+    return client
+  }
+
+  const text = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0]!.text
+  const post = (path: string, fields: Array<[string, string]>, headers: Record<string, string> = PEER_ORIGIN) =>
+    fetch(`${PEER_BASE}${path}`, { method: 'POST', body: new URLSearchParams(fields), headers, redirect: 'manual' })
+
+  test('can send across machines even when zero local sessions are registered', async () => {
+    const page = await (await fetch(`${PEER_BASE}/ui`)).text()
+    expect(page).toContain('載入 home 名冊')
+    expect(page).toContain('載入 ingest 名冊')
+    expect(page).toContain('名冊上目前沒有本機 session')
+
+    const sent = await post('/ui/send', [['message', '跨機測試'], ['peer_extra', 'home:docs writer, v2:sub']])
+    expect(sent.status).toBe(303)
+    expect(sent.headers.get('location')).toBe('/ui?note=sent&n=1')
+    expect(relaySent).toEqual([{
+      to_peer: 'home',
+      to_alias: 'docs writer, v2:sub',
+      from_alias: 'operator',
+      from_kind: 'human',
+      content: '跨機測試',
+    }])
+  })
+
+  test('POST /ui/peers loads and hides remote rosters while preserving the draft, and enforces same-origin', async () => {
+    await connect('local-alpha')
+    const localId = (await (await fetch(`${PEER_BASE}/sessions`)).json()).sessions[0].session_id
+
+    expect((await post('/ui/peers', [['load_peer', 'home']], { origin: 'https://evil.example' })).status).toBe(403)
+
+    // Load home while holding a half-written draft + local tick
+    const loadedHome = await post('/ui/peers', [
+      ['message', '寫到一半的信'],
+      ['to', localId],
+      ['peer_extra', 'cabin:manual peer'],
+      ['load_peer', 'home'],
+    ])
+    expect(loadedHome.status).toBe(200)
+    const homeHtml = await loadedHome.text()
+    expect(homeHtml).toContain('>寫到一半的信</textarea>')
+    expect(homeHtml).toContain(`name="to" value="${localId}" checked`)
+    expect(homeHtml).toContain('>cabin:manual peer</textarea>')
+    expect(homeHtml).toContain('name="peer_to" value="home:docs writer, v2:sub"')
+    expect(homeHtml).toContain('整理文件中')
+
+    // Load send-only peer ingest while keeping home ticked: ingest shows a calm inline notice, home stays ticked!
+    const loadedBoth = await post('/ui/peers', [
+      ['message', '寫到一半的信'],
+      ['to', localId],
+      ['loaded_peer', 'home'],
+      ['peer_to', 'home:docs writer, v2:sub'],
+      ['load_peer', 'ingest'],
+    ])
+    expect(loadedBoth.status).toBe(200)
+    const bothHtml = await loadedBoth.text()
+    expect(bothHtml).toContain('name="peer_to" value="home:docs writer, v2:sub" checked')
+    expect(bothHtml).toContain('查不到 <strong>ingest</strong> 的線上名冊')
+
+    // Hiding home removes home's roster and clears its hidden checkbox
+    const hiddenHome = await post('/ui/peers', [
+      ['message', '寫到一半的信'],
+      ['loaded_peer', 'home'],
+      ['loaded_peer', 'ingest'],
+      ['peer_to', 'home:docs writer, v2:sub'],
+      ['hide_peer', 'home'],
+    ])
+    const hiddenHtml = await hiddenHome.text()
+    expect(hiddenHtml).not.toContain('name="peer_to" value="home:docs writer, v2:sub"')
+    expect(hiddenHtml).not.toContain('home:docs writer, v2:sub</textarea>')
+  })
+
+  test('kind group-pick stays local-only, and cross-machine fields force relay even when a local alias matches', async () => {
+    const collidingLocal = await connect('home:release-bot')
+
+    // Ticking kind=claude_code reaches local sessions only, never remote ones
+    const localKindSend = await post('/ui/send', [
+      ['message', '只給本機'],
+      ['kind', 'claude_code'],
+      ['loaded_peer', 'home'],
+    ])
+    expect(localKindSend.status).toBe(303)
+    expect(relaySent).toHaveLength(0)
+    const [localMail] = JSON.parse(text(await collidingLocal.callTool({ name: 'read_messages', arguments: {} }))).messages
+    expect(localMail.content).toBe('只給本機')
+
+    // Putting home:release-bot in peer_to + peer_extra deduplicates and forces relayToPeer without touching the local row
+    const remoteSend = await post('/ui/send', [
+      ['message', '強制送遠端'],
+      ['peer_to', 'home:release-bot'],
+      ['peer_extra', 'home:release-bot\r\n'],
+    ])
+    expect(remoteSend.status).toBe(303)
+    expect(sentCountFromLocation(remoteSend.headers.get('location'))).toBe(1)
+    expect(relaySent).toHaveLength(1)
+    expect(relaySent[0]).toMatchObject({ to_peer: 'home', to_alias: 'release-bot', content: '強制送遠端' })
+    expect(JSON.parse(text(await collidingLocal.callTool({ name: 'read_messages', arguments: {} }))).messages).toEqual([])
+  })
+
+  test('malformed peer_extra aborts pre-flight with zero local or remote deliveries and keeps the draft', async () => {
+    const local = await connect('alpha')
+    const localId = (await (await fetch(`${PEER_BASE}/sessions`)).json()).sessions[0].session_id
+
+    const res = await post('/ui/send', [
+      ['message', '先不要寄'],
+      ['to', localId],
+      ['peer_extra', 'home:docs writer, v2:sub\nnot-a-peer-address'],
+    ])
+    expect(res.status).toBe(400)
+    const html = await res.text()
+    expect(html).toContain('not-a-peer-address')
+    expect(html).toContain('>先不要寄</textarea>')
+    expect(relaySent).toHaveLength(0)
+    expect(JSON.parse(text(await local.callTool({ name: 'read_messages', arguments: {} }))).messages).toEqual([])
+  })
+
+  test('mixed send separates delivered, definitely refused, and uncertain timeouts, keeping only definite failures in the retry draft', async () => {
+    const local = await connect('alpha')
+    const localId = (await (await fetch(`${PEER_BASE}/sessions`)).json()).sessions[0].session_id
+
+    peerSendAnswer = (body) => {
+      if (body.to_alias === 'ok-peer') {
+        return Response.json({ ok: true, envelope_id: 'env-ok', peer: 'home', remote: { switchboard: { delivered_notification: true } } })
+      }
+      if (body.to_alias === 'missing-peer') {
+        return Response.json({
+          error: 'peer home refused the envelope (HTTP 404)',
+          detail: { error: 'switchboard refused the message', detail: { error: 'unknown target: missing-peer' } },
+        }, { status: 502 })
+      }
+      return Response.json({ error: 'peer home unreachable: The operation timed out.' }, { status: 502 })
+    }
+
+    const res = await post('/ui/send', [
+      ['message', '三態混合測試'],
+      ['to', localId],
+      ['loaded_peer', 'home'],
+      ['peer_to', 'home:ok-peer'],
+      ['peer_extra', 'home:missing-peer\nhome:slow-peer'],
+    ])
+    expect(res.status).toBe(502)
+    const html = await res.text()
+
+    // Local recipient got the message with the full intended recipient list
+    const [mail] = JSON.parse(text(await local.callTool({ name: 'read_messages', arguments: {} }))).messages
+    expect(mail.content).toBe('三態混合測試\n\n[Switchboard: this mail was sent to alpha, home:ok-peer, home:missing-peer, home:slow-peer]')
+
+    // Report shows all three buckets
+    expect(html).toContain('已送達（2 位）')
+    expect(html).toContain('alpha、home:ok-peer')
+    expect(html).toContain('確定未送達（1 位')
+    expect(html).toContain('home:missing-peer')
+    expect(html).toContain('unknown target: missing-peer')
+    expect(html).toContain('結果不明（1 位')
+    expect(html).toContain('home:slow-peer')
+
+    // Retry draft keeps the clean original message (no recipient trailer) and ONLY home:missing-peer
+    expect(html).toContain('>三態混合測試</textarea>')
+    expect(html).not.toContain('>[Switchboard:')
+    expect(html).not.toMatch(/<input\b[^>]*\bchecked\b/i)
+    expect(html).toContain('>home:missing-peer</textarea>')
+    expect(html).not.toContain('>home:missing-peer\nhome:slow-peer</textarea>')
+  })
+
+  test('inbox enables one-click cross-machine reply only for via_peer===1 and blocks unverified /external/send spoofing', async () => {
+    const local = await connect('alpha')
+    // Ensure human row exists
+    await post('/ui/send', [['message', 'boot'], ['kind', 'claude_code']])
+    await local.callTool({ name: 'read_messages', arguments: {} })
+
+    // 1) Authentic cross-machine mail with spaces in alias -> one-click reply pre-ticks loaded card (and falls back to peer_extra when offline)
+    const onlineId = (await (await fetch(`${PEER_BASE}/external/send`, {
+      method: 'POST',
+      body: JSON.stringify({ from: 'home:docs writer, v2:sub', to: 'operator', message: '跨機回報', from_kind: 'codex' }),
+    })).json() as { message_id: string }).message_id
+    // 2) Cross-machine mail from a session that is currently idle/offline on home
+    const sleepingId = (await (await fetch(`${PEER_BASE}/external/send`, {
+      method: 'POST',
+      body: JSON.stringify({ from: 'home:sleeping codex', to: 'operator', message: '我先睡了', from_kind: 'codex' }),
+    })).json() as { message_id: string }).message_id
+    // 3) Legacy / send-only notification without from_kind (via_peer === 0)
+    const webhookId = (await (await fetch(`${PEER_BASE}/external/send`, {
+      method: 'POST',
+      body: JSON.stringify({ from: 'ingest:webhook', to: 'operator', message: '單向通知' }),
+    })).json() as { message_id: string }).message_id
+    // 4) Unverified local /external/send spoofing local session 'alpha'
+    const spoofId = (await (await fetch(`${PEER_BASE}/external/send`, {
+      method: 'POST',
+      body: JSON.stringify({ from: 'alpha', to: 'operator', message: '偽造本機同伴' }),
+    })).json() as { message_id: string }).message_id
+
+    const spoofPage = await (await fetch(`${PEER_BASE}/ui/inbox/mail?id=${spoofId}`)).text()
+    expect(spoofPage).toContain('署名未經驗證，不提供一鍵回信')
+    expect(spoofPage).not.toContain('href="/ui?to=')
+
+    const webhookPage = await (await fetch(`${PEER_BASE}/ui/inbox/mail?id=${webhookId}`)).text()
+    expect(webhookPage).toContain('署名未經驗證，不提供一鍵回信')
+    expect(webhookPage).not.toContain('跨機回信給')
+
+    const sleepingMailPage = await (await fetch(`${PEER_BASE}/ui/inbox/mail?id=${sleepingId}`)).text()
+    expect(sleepingMailPage).toContain('跨機回信給 home:sleeping codex')
+    const sleepingHref = /href="(\/ui\?peer=home&amp;peer_to=[^"]+)"/.exec(sleepingMailPage)![1]!.replaceAll('&amp;', '&')
+    const sleepingConsole = await (await fetch(`${PEER_BASE}${sleepingHref}`)).text()
+    // Not in online cards, so it falls back into peer_extra textarea automatically!
+    expect(sleepingConsole).toContain('>home:sleeping codex</textarea>')
+
+    const onlineMailPage = await (await fetch(`${PEER_BASE}/ui/inbox/mail?id=${onlineId}`)).text()
+    expect(onlineMailPage).toContain('跨機回信給 home:docs writer, v2:sub')
+    const onlineHref = /href="(\/ui\?peer=home&amp;peer_to=[^"]+)"/.exec(onlineMailPage)![1]!.replaceAll('&amp;', '&')
+    const onlineConsole = await (await fetch(`${PEER_BASE}${onlineHref}`)).text()
+    expect(onlineConsole).toContain('name="peer_to" value="home:docs writer, v2:sub" checked')
+  })
+
+  test('escapes hostile HTML from remote peer rosters and gateway errors', async () => {
+    const xss = '<script>alert(1)</script><img src=x onerror=alert(2)>'
+    peerSessionsAnswer = () => Response.json({
+      peer: 'home',
+      sessions: [{ alias: xss, client_kind: xss, online: true, last_activity: 'not-a-date', status: xss }],
+    })
+    peerSendAnswer = () => Response.json({ error: `refused (HTTP 404): ${xss}` }, { status: 502 })
+
+    const rosterRes = await post('/ui/peers', [['load_peer', 'home']])
+    const rosterHtml = await rosterRes.text()
+    expect(rosterHtml).not.toContain('<script>')
+    expect(rosterHtml).not.toContain('<img')
+
+    const sendRes = await post('/ui/send', [['message', 'hi'], ['peer_extra', `home:${xss}`]])
+    const sendHtml = await sendRes.text()
+    expect(sendHtml).not.toContain('<script>')
+    expect(sendHtml).not.toContain('<img')
+  })
+})
+
+function sentCountFromLocation(location: string | null): number {
+  if (!location) return -1
+  return Number(new URL(`http://127.0.0.1${location}`).searchParams.get('n'))
+}

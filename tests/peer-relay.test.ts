@@ -5,7 +5,7 @@ import { join } from 'path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { startServer, type ServerHandle } from '../server'
-import { parsePeerTarget, relayToPeer, PeerRelayError } from '../peer-relay'
+import { listKnownPeers, listPeerSessions, parsePeerTarget, relayToPeer, PeerRelayError } from '../peer-relay'
 
 describe('parsePeerTarget', () => {
   test('splits <peer>:<alias> and rejects everything else', () => {
@@ -45,6 +45,73 @@ describe('relayToPeer', () => {
     const down = (async () => { throw new Error('ECONNREFUSED') }) as unknown as typeof fetch
     await expect(relayToPeer('http://gw', { target: { peer: 'home', alias: 'x' }, from_alias: 'a', content: 'b' }, down))
       .rejects.toBeInstanceOf(PeerRelayError)
+  })
+
+  test('distinguishes definite refusals from uncertain timeouts and incomplete confirmations', async () => {
+    const catchRelay = async (fn: typeof fetch): Promise<PeerRelayError> => {
+      try {
+        await relayToPeer('http://gw', { target: { peer: 'home', alias: 'x' }, from_alias: 'a', content: 'b' }, fn)
+        throw new Error('expected relayToPeer to throw')
+      } catch (err) {
+        expect(err).toBeInstanceOf(PeerRelayError)
+        return err as PeerRelayError
+      }
+    }
+
+    const unknownPeer = await catchRelay((async () =>
+      Response.json({ error: 'unknown peer: cabin', known_peers: ['home'] }, { status: 404 })) as unknown as typeof fetch)
+    expect(unknownPeer.uncertain).toBe(false)
+
+    const remote404 = await catchRelay((async () =>
+      Response.json({
+        error: 'peer home refused the envelope (HTTP 404)',
+        detail: { error: 'switchboard refused the message', detail: { error: 'unknown target: x' } },
+      }, { status: 502 })) as unknown as typeof fetch)
+    expect(remote404.uncertain).toBe(false)
+    expect(remote404.message).toContain('unknown target: x')
+
+    const remoteConnRefused = await catchRelay((async () =>
+      Response.json({ error: 'peer home unreachable: ECONNREFUSED' }, { status: 502 })) as unknown as typeof fetch)
+    expect(remoteConnRefused.uncertain).toBe(false)
+
+    const remoteTimeout = await catchRelay((async () =>
+      Response.json({ error: 'peer home unreachable: The operation timed out.' }, { status: 502 })) as unknown as typeof fetch)
+    expect(remoteTimeout.uncertain).toBe(true)
+
+    const remote502 = await catchRelay((async () =>
+      Response.json({ error: 'peer home refused the envelope (HTTP 502)' }, { status: 502 })) as unknown as typeof fetch)
+    expect(remote502.uncertain).toBe(true)
+
+    const localTimeout = await catchRelay((async () => {
+      const err = new Error('The operation was aborted due to timeout')
+      err.name = 'TimeoutError'
+      throw err
+    }) as unknown as typeof fetch)
+    expect(localTimeout.uncertain).toBe(true)
+
+    const missingEnvelopeId = await catchRelay((async () =>
+      Response.json({ ok: true, peer: 'home' }, { status: 200 })) as unknown as typeof fetch)
+    expect(missingEnvelopeId.uncertain).toBe(true)
+  })
+})
+
+describe('listKnownPeers', () => {
+  test('reads sorted valid peer names and degrades cleanly when gateway is down or older', async () => {
+    const okFetch = (async () => Response.json({ self: 'office', peers: ['home', 'cabin', 'home', 'Bad Name'] })) as unknown as typeof fetch
+    expect(await listKnownPeers('http://gw/', okFetch)).toEqual({ available: true, self: 'office', peers: ['cabin', 'home'] })
+
+    const oldGw = (async () => new Response('Not Found', { status: 404 })) as unknown as typeof fetch
+    expect(await listKnownPeers('http://gw', oldGw)).toEqual({ available: false, self: null, peers: [] })
+
+    const downGw = (async () => { throw new Error('ECONNREFUSED') }) as unknown as typeof fetch
+    expect(await listKnownPeers('http://gw', downGw)).toEqual({ available: false, self: null, peers: [] })
+  })
+
+  test('listPeerSessions rejects an invalid peer name before touching fetch', async () => {
+    let called = false
+    const spy = (async () => { called = true; return Response.json({}) }) as unknown as typeof fetch
+    await expect(listPeerSessions('http://gw', 'Bad Peer', spy)).rejects.toThrow('invalid peer name')
+    expect(called).toBe(false)
   })
 })
 

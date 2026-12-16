@@ -21,7 +21,10 @@ import type { Database } from 'bun:sqlite'
 import { openDatabase, createSession, createClientSession, findSessionById, findSessionByAlias, findSessionByCcSessionId, findAnySessionByCcSessionId, findSessionByClientSessionId, findAnySessionByClientSessionId, registerClientSession, unregisterClientSession, updateLastActivity, updateLastSeen, updateOwnerSeen, releaseSession, releaseSessionIfGeneration, insertMessage, insertBroadcast, fetchUnreadForRecipient, markMessagesRead, ackMessagesForSession, listAllSessions, recallMessage, countUnreadBySessionId, OwnershipConflictError, setSessionStatus, clearSessionStatus, listSessionStatuses } from './db'
 import { ConnectionRegistry, type PushCallback } from './connections'
 import { setAliasWithCollisionCheck, resolveTarget, UnknownTargetError } from './aliases'
-import { parsePeerTarget, relayToPeer, listPeerSessions, DEFAULT_PEER_RELAY_URL } from './peer-relay'
+import {
+  DEFAULT_PEER_RELAY_URL, DEFAULT_UI_PEER_SESSIONS_TIMEOUT_MS, PeerRelayError,
+  isValidPeerName, listKnownPeers, listPeerSessions, parsePeerTarget, relayToPeer,
+} from './peer-relay'
 import { toTaipeiISOString, toTaipeiHeartbeatString } from './time'
 import { codexRowsHeldOpen, startRetentionLoop } from './retention'
 import { UnreadWaiterRegistry } from './waiters'
@@ -38,8 +41,10 @@ import { handleRecentMailPage, hasLoopbackHost } from './ui-messages'
 import {
   MESSAGE_MAX_LENGTH, consoleRedirect, countUnreadHumanMail, draftRecipients, findHumanMail, isOwnPagePost,
   listHumanInbox, markHumanInboxRead, markHumanMailRead, noticeFor, parseSendForm, renderConsolePage,
-  renderInboxPage, renderMailPage, renderUnregisterPage, seeOther, uiPageResponse, withRecipientList,
-  type ConsoleSession, type ConsoleView, type SendDraft,
+  renderInboxPage, renderMailPage, renderUnregisterPage, resolveDraftPeerTargets, seeOther, uiPageResponse,
+  withRecipientList,
+  type ConsoleDeliveryReport, type ConsoleSession, type ConsoleView, type HumanMail,
+  type LoadedPeerRoster, type MailReplyAction, type SendDraft,
 } from './ui-console'
 
 export interface ServerHandle {
@@ -556,7 +561,7 @@ export async function startServer(opts: {
   function parseOptionalFromKind(raw: unknown): ClientKind | null {
     if (typeof raw !== 'string') return null
     const trimmed = raw.trim()
-    return SESSION_KINDS.includes(trimmed as ClientKind) ? (trimmed as ClientKind) : null
+    return CLIENT_KINDS.includes(trimmed as ClientKind) ? (trimmed as ClientKind) : null
   }
 
   function effectiveSenderKind(message: MessageRow, sender: SessionRow | null): string {
@@ -1024,8 +1029,64 @@ export async function startServer(opts: {
         Number(a.online_reason === null) - Number(b.online_reason === null) || a.alias.localeCompare(b.alias))
   }
 
-  function consoleView(extra: Pick<ConsoleView, 'notice' | 'draft'> = {}): ConsoleView {
+  const MAX_LOADED_PEERS = 8
+  const PEER_ROSTER_CONCURRENCY = 4
+  const PEER_SEND_CONCURRENCY = 8
+
+  async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    limit: number,
+    worker: (item: T) => Promise<R>,
+  ): Promise<R[]> {
+    const results = new Array<R>(items.length)
+    let cursor = 0
+    const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++
+        results[index] = await worker(items[index]!)
+      }
+    })
+    await Promise.all(runners)
+    return results
+  }
+
+  async function loadConsolePeers(requestedPeers: readonly string[]): Promise<{
+    known_peers: string[]
+    peer_rosters: LoadedPeerRoster[]
+  }> {
+    const known = await listKnownPeers(peerRelayUrl, opts.fetchImpl)
+    const uniquePeers = [...new Set(requestedPeers.filter(isValidPeerName))].slice(0, MAX_LOADED_PEERS)
+    if (uniquePeers.length === 0) {
+      return { known_peers: known.peers, peer_rosters: [] }
+    }
+    const peer_rosters = await mapWithConcurrency(uniquePeers, PEER_ROSTER_CONCURRENCY, async (peer): Promise<LoadedPeerRoster> => {
+      if (known.available && !known.peers.includes(peer)) {
+        const list = known.peers.length > 0 ? `已知機器：${known.peers.join(', ')}` : '尚未設定跨機 peers.json'
+        return { peer, sessions: null, error: `unknown peer: ${peer}（${list}）` }
+      }
+      try {
+        const remote = await listPeerSessions(peerRelayUrl, peer, opts.fetchImpl, DEFAULT_UI_PEER_SESSIONS_TIMEOUT_MS)
+        return {
+          peer,
+          sessions: remote.sessions.map((session) => ({
+            address: session.alias,
+            alias: session.alias.slice(peer.length + 1),
+            kind: session.client_kind,
+            last_activity: session.last_activity,
+            status: session.status,
+          })),
+          error: null,
+        }
+      } catch (err) {
+        return { peer, sessions: null, error: err instanceof Error ? err.message : String(err) }
+      }
+    })
+    return { known_peers: known.peers, peer_rosters }
+  }
+
+  async function consoleView(extra: Pick<ConsoleView, 'notice' | 'draft' | 'delivery_report'> = {}): Promise<ConsoleView> {
     const held = new Set(listAllSessions(db).filter((row) => row.released_at === null).map((row) => row.alias))
+    const { known_peers, peer_rosters } = await loadConsolePeers(extra.draft?.loaded_peers ?? [])
     return {
       human_name: humanName,
       sessions: consoleSessions(),
@@ -1033,12 +1094,39 @@ export async function startServer(opts: {
         .filter((row) => !held.has(row.alias))
         .map((row) => ({ alias: row.alias, status: row.status, updated_at: row.updated_at })),
       unread_count: countUnreadHumanMail(db),
+      known_peers,
+      peer_rosters,
       ...extra,
     }
   }
 
-  function refusedSend(draft: SendDraft, text: string): Response {
-    return uiPageResponse(renderConsolePage(consoleView({ notice: { ok: false, text }, draft })), 400)
+  async function refusedSend(draft: SendDraft, text: string): Promise<Response> {
+    return uiPageResponse(renderConsolePage(await consoleView({ notice: { ok: false, text }, draft })), 400)
+  }
+
+  async function handleConsolePeers(form: FormData): Promise<Response> {
+    const draft = parseSendForm(form)
+    const loadPeerRaw = form.get('load_peer')
+    const hidePeerRaw = form.get('hide_peer')
+    const loaded = new Set(draft.loaded_peers ?? [])
+    let peerTargets = draft.peer_targets ?? []
+
+    if (typeof loadPeerRaw === 'string' && isValidPeerName(loadPeerRaw.trim())) {
+      loaded.add(loadPeerRaw.trim())
+    }
+    if (typeof hidePeerRaw === 'string' && hidePeerRaw.trim() !== '') {
+      const hidden = hidePeerRaw.trim()
+      loaded.delete(hidden)
+      const prefix = `${hidden}:`
+      peerTargets = peerTargets.filter((target) => !target.startsWith(prefix))
+    }
+
+    const nextDraft: SendDraft = {
+      ...draft,
+      peer_targets: peerTargets,
+      loaded_peers: [...loaded].slice(0, MAX_LOADED_PEERS),
+    }
+    return uiPageResponse(renderConsolePage(await consoleView({ draft: nextDraft })))
   }
 
   async function handleConsoleSend(form: FormData): Promise<Response> {
@@ -1047,10 +1135,19 @@ export async function startServer(opts: {
     const known = new Set(sessions.map((session) => session.id))
     const gone = draft.session_ids.filter((id) => !known.has(id)).length
     if (gone > 0) return refusedSend(draft, `勾選的 session 有 ${gone} 個已經不在名冊上，信沒有寄。請看一下名冊再寄。`)
-    const recipients = draftRecipients(draft, sessions)
+
+    const resolvedPeers = resolveDraftPeerTargets(draft)
+    if (!resolvedPeers.ok) {
+      return refusedSend(draft, `跨機收件人「${resolvedPeers.invalid}」格式不對，請寫成 <機器名>:<名字>（一行一個），信沒有寄。`)
+    }
+
+    const localRecipients = draftRecipients(draft, sessions)
+    const remoteTargets = resolvedPeers.targets
     if (draft.message === '') return refusedSend(draft, '信的內容是空的，沒有寄。')
     if (draft.message.length > MESSAGE_MAX_LENGTH) return refusedSend(draft, `信超過 ${MESSAGE_MAX_LENGTH} 個字，沒有寄。`)
-    if (recipients.length === 0) return refusedSend(draft, '沒有勾收件人，信沒有寄。')
+    if (localRecipients.length + remoteTargets.length === 0) {
+      return refusedSend(draft, '沒有勾收件人，也沒有填跨機收件人，信沒有寄。')
+    }
 
     let sender: SessionRow
     try {
@@ -1059,20 +1156,106 @@ export async function startServer(opts: {
       if (error instanceof RequestValidationError) return refusedSend(draft, error.message)
       throw error
     }
-    const recipientIds = recipients.map((session) => session.id)
-    const toMany = recipients.length > 1
-    if (toMany) {
-      insertBroadcast(db, {
-        sender_id: sender.id,
-        recipient_ids: recipientIds,
-        content: withRecipientList(draft.message, recipients.map((session) => session.alias)),
-      })
-    } else {
-      insertMessage(db, { sender_id: sender.id, recipient_id: recipientIds[0]!, broadcast_id: null, content: draft.message })
+
+    const allRecipientNames = [
+      ...localRecipients.map((session) => session.alias),
+      ...remoteTargets.map((item) => item.address),
+    ]
+    const toMany = allRecipientNames.length > 1
+    const outboundContent = withRecipientList(draft.message, allRecipientNames)
+
+    if (localRecipients.length > 0) {
+      const recipientIds = localRecipients.map((session) => session.id)
+      if (localRecipients.length > 1) {
+        insertBroadcast(db, {
+          sender_id: sender.id,
+          recipient_ids: recipientIds,
+          content: outboundContent,
+        })
+      } else {
+        insertMessage(db, {
+          sender_id: sender.id,
+          recipient_id: recipientIds[0]!,
+          broadcast_id: null,
+          content: outboundContent,
+        })
+      }
+      await notifyRecipients(sender, recipientIds, toMany)
     }
-    await notifyRecipients(sender, recipientIds, toMany)
-    process.stderr.write(`switchboard: console mail from ${humanName} to ${recipients.map((session) => session.alias).join(', ')}\n`)
-    return consoleRedirect('sent', recipients.length)
+
+    type RemoteSendOutcome =
+      | { status: 'delivered'; target: string }
+      | { status: 'failed'; target: string; error: string }
+      | { status: 'uncertain'; target: string; error: string }
+
+    const remoteOutcomes = remoteTargets.length === 0
+      ? []
+      : await mapWithConcurrency(remoteTargets, PEER_SEND_CONCURRENCY, async (item): Promise<RemoteSendOutcome> => {
+          try {
+            await relayToPeer(peerRelayUrl, {
+              target: item.target,
+              from_alias: sender.alias!,
+              from_kind: 'human',
+              content: outboundContent,
+            }, opts.fetchImpl)
+            return { status: 'delivered', target: item.address }
+          } catch (err) {
+            const error = err instanceof Error ? err.message : String(err)
+            const uncertain = err instanceof PeerRelayError ? err.uncertain : true
+            return { status: uncertain ? 'uncertain' : 'failed', target: item.address, error }
+          }
+        })
+
+    const delivered = [
+      ...localRecipients.map((session) => session.alias),
+      ...remoteOutcomes.filter((o) => o.status === 'delivered').map((o) => o.target),
+    ]
+    const failed = remoteOutcomes.filter((o): o is Extract<RemoteSendOutcome, { status: 'failed' }> => o.status === 'failed')
+    const uncertain = remoteOutcomes.filter((o): o is Extract<RemoteSendOutcome, { status: 'uncertain' }> => o.status === 'uncertain')
+
+    process.stderr.write(
+      `switchboard: console mail from ${humanName} (delivered=${delivered.length}, failed=${failed.length}, uncertain=${uncertain.length})\n`,
+    )
+
+    if (failed.length === 0 && uncertain.length === 0) {
+      return consoleRedirect('sent', delivered.length)
+    }
+
+    const failedSet = new Set(failed.map((item) => item.target))
+    const retryCardTargets = (draft.peer_targets ?? [])
+      .map((raw) => parsePeerTarget(raw))
+      .filter((parsed): parsed is NonNullable<typeof parsed> => parsed !== null)
+      .map((parsed) => `${parsed.peer}:${parsed.alias}`)
+      .filter((address) => failedSet.has(address))
+    const coveredByCards = new Set(retryCardTargets)
+    const retryExtraLines = failed
+      .map((item) => item.target)
+      .filter((address) => !coveredByCards.has(address))
+
+    const retryDraft: SendDraft = {
+      message: draft.message,
+      session_ids: [],
+      kinds: [],
+      ...(retryCardTargets.length > 0 ? { peer_targets: retryCardTargets } : {}),
+      ...(retryExtraLines.length > 0 ? { peer_extra: retryExtraLines.join('\n') } : {}),
+      ...(draft.loaded_peers && draft.loaded_peers.length > 0 ? { loaded_peers: draft.loaded_peers } : {}),
+    }
+
+    const delivery_report: ConsoleDeliveryReport = { delivered, failed, uncertain }
+    const summaryText = failed.length > 0 && uncertain.length > 0
+      ? `有 ${failed.length} 位跨機收件人未送達、${uncertain.length} 位結果不明，請查看下方明細。`
+      : failed.length > 0
+        ? `有 ${failed.length} 位跨機收件人確定未送達；未送達名單已保留，排錯後可直接重寄。`
+        : `有 ${uncertain.length} 位跨機收件人等待回應逾時或連線中斷，對面可能已經入匣；為免重複收信未自動預勾，請先確認。`
+
+    return uiPageResponse(
+      renderConsolePage(await consoleView({
+        notice: { ok: false, text: summaryText },
+        delivery_report,
+        draft: retryDraft,
+      })),
+      502,
+    )
   }
 
   /** Releases a roster row on the person's say-so, whatever keeps it online. */
@@ -1096,21 +1279,60 @@ export async function startServer(opts: {
     return consoleRedirect('status-cleared')
   }
 
+  function mailReplyActionFor(mail: HumanMail): MailReplyAction {
+    if (mail.via_peer === 1) {
+      const target = mail.sender_alias ? parsePeerTarget(mail.sender_alias) : null
+      if (!target) return { kind: 'gone' }
+      const address = `${target.peer}:${target.alias}`
+      return {
+        kind: 'peer',
+        href: `/ui?peer=${encodeURIComponent(target.peer)}&peer_to=${encodeURIComponent(address)}`,
+        address,
+      }
+    }
+    if (mail.via_external_send === 1) {
+      return { kind: 'unverified', sender_alias: mail.sender_alias }
+    }
+    if (consoleSessions().some((session) => session.id === mail.sender_id)) {
+      return {
+        kind: 'local',
+        href: `/ui?to=${encodeURIComponent(mail.sender_id)}`,
+        alias: mail.sender_alias,
+      }
+    }
+    return { kind: 'gone' }
+  }
+
   async function handleConsole(req: Request, url: URL): Promise<Response> {
     if (!hasLoopbackHost(req)) return new Response('Forbidden', { status: 403 })
     if (req.method === 'GET') {
       if (url.pathname === '/ui') {
-        // `to` arrives from a mail's reply link: the form opens with that session ticked.
+        // `to`, `peer`, and `peer_to` arrive from a mail's reply link.
         const replyTo = url.searchParams.get('to')
-        const draft = replyTo ? { message: '', session_ids: [replyTo], kinds: [] } : undefined
-        return uiPageResponse(renderConsolePage(consoleView({ notice: noticeFor(url), draft })))
+        const loadedPeers = [...new Set(url.searchParams.getAll('peer').map((p) => p.trim()).filter(isValidPeerName))]
+        const peerTargets = [...new Set(
+          url.searchParams.getAll('peer_to')
+            .map((raw) => parsePeerTarget(raw))
+            .filter((parsed): parsed is NonNullable<typeof parsed> => parsed !== null)
+            .map((parsed) => `${parsed.peer}:${parsed.alias}`),
+        )]
+        const hasInitialSelection = Boolean(replyTo) || loadedPeers.length > 0 || peerTargets.length > 0
+        const draft: SendDraft | undefined = hasInitialSelection
+          ? {
+              message: '',
+              session_ids: replyTo ? [replyTo] : [],
+              kinds: [],
+              ...(peerTargets.length > 0 ? { peer_targets: peerTargets } : {}),
+              ...(loadedPeers.length > 0 ? { loaded_peers: loadedPeers } : {}),
+            }
+          : undefined
+        return uiPageResponse(renderConsolePage(await consoleView({ notice: noticeFor(url), draft })))
       }
       if (url.pathname === '/ui/inbox') return uiPageResponse(renderInboxPage(listHumanInbox(db), noticeFor(url)))
       if (url.pathname === '/ui/inbox/mail') {
         const mail = findHumanMail(db, url.searchParams.get('id') ?? '')
         if (!mail) return seeOther('/ui/inbox')
-        const canReply = consoleSessions().some((session) => session.id === mail.sender_id)
-        return uiPageResponse(renderMailPage(mail, canReply))
+        return uiPageResponse(renderMailPage(mail, mailReplyActionFor(mail)))
       }
       if (url.pathname === '/ui/unregister') {
         const session = consoleSessions().find((candidate) => candidate.id === url.searchParams.get('id'))
@@ -1125,6 +1347,7 @@ export async function startServer(opts: {
     } catch {
       return new Response('Bad Request', { status: 400 })
     }
+    if (url.pathname === '/ui/peers') return handleConsolePeers(form)
     if (url.pathname === '/ui/send') return handleConsoleSend(form)
     if (url.pathname === '/ui/unregister') return handleConsoleUnregister(form)
     if (url.pathname === '/ui/clear-status') return handleConsoleClearStatus(form)
