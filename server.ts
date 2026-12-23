@@ -1414,8 +1414,10 @@ export async function startServer(opts: {
    * by an earlier process with the same pid never names the caller.
    */
   function peerCcSessionIdForPort(clientPort: number): string | null {
+    const serverPort = bunServer.port
+    if (serverPort === undefined) return null
     const records = readSessionRecords(sessionsDir).filter((record) => isRecordOfRunningProcess(record))
-    const pid = peerPidForConnection(clientPort, bunServer.port, records.map((record) => record.pid))
+    const pid = peerPidForConnection(clientPort, serverPort, records.map((record) => record.pid))
     return records.find((record) => record.pid === pid)?.sessionId ?? null
   }
 
