@@ -30,8 +30,8 @@ import { codexRowsHeldOpen, startRetentionLoop } from './retention'
 import { UnreadWaiterRegistry } from './waiters'
 import { crossSessionInboundSetting, inboxWakeText, wakeInboxSocket } from './inbox-socket'
 import { inboxDeliveryLine, inboxDeliveryText, inboxDeliveryTextWithPreamble, UNVERIFIED_SENDER_NOTICE, type InboxDelivery } from './inbox-delivery'
-import { isProcessAlive, readSessionRecords, sessionNameFor } from './session-names'
-import { peerPidForClientPort } from './peer-pid'
+import { isRecordProbablyRunning, isRecordVerifiedRunning, readSessionRecords, type SessionRecord } from './session-names'
+import { normalizeAddress, peerPidForConnection, type Endpoint } from './peer-pid'
 import { connectCodexAppServer, type CodexAppServer } from './codex-app-server'
 import { connectOpencodeService, opencodeTitleAsName, type OpencodeServer } from './opencode-server'
 import { defaultSessionsDir } from './inbox-socket'
@@ -56,10 +56,13 @@ interface SessionEntry {
   mcpServer: Server
   isAntigravity?: boolean
   /** Client-side port of the latest request on this MCP session. */
-  clientPort?: number
+  /** Where the latest request on this MCP session came from. */
+  client?: Endpoint
   /** Claude Code session id of the peer process, resolved once per port; null when unknown. */
+  /** The Claude Code session found behind `peerLookupClient`; null when none was. */
   peerCcSessionId?: string | null
-  peerLookupPort?: number
+  peerLookupClient?: Endpoint
+  peerLookupAt?: number
 }
 
 const CLIENT_KINDS: readonly ClientKind[] = ['claude_code', 'codex', 'opencode', 'antigravity', 'external', 'human']
@@ -72,6 +75,10 @@ const BROADCAST_SCOPES: readonly BroadcastScope[] = ['all', 'same_kind', 'same_c
 const STATUS_MAX_CHARS = 200
 /** Least time between two title lookups for one OpenCode session. */
 const OPENCODE_MIRROR_INTERVAL_MS = 5_000
+/** The only address the daemon listens on. */
+const LOOPBACK_ADDRESS = '127.0.0.1'
+/** How long a peer lookup that found no session is trusted before it is tried again. */
+const PEER_LOOKUP_MISS_TTL_MS = 5_000
 
 /** Where OpenCode 2.x names the calling session in every tools/call. */
 const OPENCODE_SESSION_META_KEY = 'ai.opencode/sessionID'
@@ -362,6 +369,21 @@ export async function startServer(opts: {
   const opencodeMirrorIntervalMs = opts.opencodeMirrorIntervalMs ?? OPENCODE_MIRROR_INTERVAL_MS
 
   /**
+   * The sessions-directory record of each Claude Code session that is still
+   * running. A record whose process is gone says nothing about the session
+   * any more, so it is left out: its row keeps the name it has, and is neither
+   * revived nor renewed. A session resumed after a crash or a reboot can have
+   * such an old record next to its current one.
+   */
+  function runningSessionRecords(): Map<string, SessionRecord> {
+    const byId = new Map<string, SessionRecord>()
+    for (const record of readSessionRecords(sessionsDir)) {
+      if (isRecordProbablyRunning(record)) byId.set(record.sessionId, record)
+    }
+    return byId
+  }
+
+  /**
    * Claude Code rows follow the sessions directory. Runs whenever anyone uses
    * Switchboard (every HTTP request and every MCP tool call), which is the
    * only time it matters:
@@ -375,14 +397,12 @@ export async function startServer(opts: {
    * rather than stolen.
    */
   function mirrorSessionNames(): void {
-    const records = new Map(readSessionRecords(sessionsDir).map((record) => [record.sessionId, record]))
+    const records = runningSessionRecords()
     for (const row of listAllSessions(db)) {
       if (row.client_kind !== 'claude_code' || !row.client_session_id) continue
       const record = records.get(row.client_session_id)
       if (!record) continue
-      const alive = isProcessAlive(record.pid)
-      if (row.released_at !== null && !alive) continue
-      if (alive && row.owner_token === null) updateLastSeen(db, row.id)
+      if (row.owner_token === null) updateLastSeen(db, row.id)
       if (!record.name || record.name === row.alias) continue
       const why = row.released_at !== null ? 'revived after release' : 'follows session name'
       try {
@@ -1394,20 +1414,38 @@ export async function startServer(opts: {
 
   /**
    * The Claude Code session behind a loopback connection, found through the
-   * peer process: the connection's owner pid is looked up in /proc and matched
-   * against the pids Claude Code records in its sessions directory.
+   * peer process: the connection's owner pid is looked up and matched against
+   * the records in Claude Code's sessions directory. The answer lets the
+   * connection act as that session, so only a record proven by its start time
+   * to belong to the running process is a candidate: a record left behind by
+   * an earlier process with the same pid never names the caller. Without such
+   * proof the connection stays unbound and has to register by id.
    */
-  function peerCcSessionIdForPort(clientPort: number): string | null {
-    const records = readSessionRecords(sessionsDir)
-    const pid = peerPidForClientPort(clientPort, records.map((record) => record.pid))
-    return records.find((record) => record.pid === pid)?.sessionId ?? null
+  function peerCcSessionIdForClient(client: Endpoint): string | null {
+    const serverPort = bunServer.port
+    if (serverPort === undefined) return null
+    const records = readSessionRecords(sessionsDir).filter((record) => isRecordVerifiedRunning(record))
+    const server = { address: bunServer.hostname ?? LOOPBACK_ADDRESS, port: serverPort }
+    const pid = peerPidForConnection({ client, server }, records.map((record) => record.pid))
+    const owners = records.filter((record) => record.pid === pid)
+    return owners.length === 1 ? owners[0].sessionId : null
   }
 
+  /**
+   * A found session is remembered for as long as the requests keep coming
+   * from the same client endpoint. "Not found" is only remembered briefly: the
+   * lookup can miss for a moment (the sessions record is not written yet, the
+   * socket table is mid-update), and it should recover without a reconnect.
+   */
   function peerCcSessionIdFor(entry: SessionEntry): string | null {
-    if (entry.clientPort === undefined) return null
-    if (entry.peerCcSessionId === undefined || entry.peerLookupPort !== entry.clientPort) {
-      entry.peerCcSessionId = peerCcSessionIdForPort(entry.clientPort)
-      entry.peerLookupPort = entry.clientPort
+    const client = entry.client
+    if (client === undefined) return null
+    const sameClient = entry.peerLookupClient?.port === client.port && entry.peerLookupClient.address === client.address
+    const missExpired = entry.peerCcSessionId === null && Date.now() - (entry.peerLookupAt ?? 0) >= PEER_LOOKUP_MISS_TTL_MS
+    if (entry.peerCcSessionId === undefined || !sameClient || missExpired) {
+      entry.peerCcSessionId = peerCcSessionIdForClient(client)
+      entry.peerLookupClient = client
+      entry.peerLookupAt = Date.now()
     }
     return entry.peerCcSessionId
   }
@@ -1526,7 +1564,8 @@ export async function startServer(opts: {
       })
       bindConnection(row.id, row.generation, { onClose: true, onUnregister: true })
       mirrorSessionNames()
-      process.stderr.write(`switchboard: connection bound to ${findSessionById(db, row.id)?.alias ?? row.id} by peer process\n`)
+      const client = transport.sessionId ? sessionMap.get(transport.sessionId)?.client : undefined
+      process.stderr.write(`switchboard: connection bound to ${findSessionById(db, row.id)?.alias ?? row.id} by peer process (client ${client ? `${client.address}:${client.port}` : 'unknown'})\n`)
       return true
     }
 
@@ -2015,7 +2054,7 @@ export async function startServer(opts: {
         const session = findSessionById(db, callerId)
         const oldAlias = session?.alias ?? null
         if (session?.client_kind === 'claude_code' && session.client_session_id) {
-          const sessionName = sessionNameFor(session.client_session_id, sessionsDir)
+          const sessionName = runningSessionRecords().get(session.client_session_id)?.name ?? null
           if (sessionName) {
             throw new Error(
               `alias follows the Claude Code session name "${sessionName}"; ` +
@@ -2621,7 +2660,7 @@ export async function startServer(opts: {
 
   // --- Bun HTTP server ---
   const bunServer = Bun.serve({
-    hostname: '127.0.0.1',
+    hostname: LOOPBACK_ADDRESS,
     port: opts.port,
     // MCP Streamable HTTP uses long-lived SSE streams (GET /mcp) that stay open
     // waiting for server-side notifications. Bun's default 10s idle timeout
@@ -2688,7 +2727,10 @@ export async function startServer(opts: {
       }
 
       const mcpSessionId = req.headers.get('mcp-session-id')
-      const clientPort = bunServer.requestIP(req)?.port
+      const requestFrom = bunServer.requestIP(req)
+      const client: Endpoint | undefined = requestFrom
+        ? { address: normalizeAddress(requestFrom.address), port: requestFrom.port }
+        : undefined
 
       // Liveness signal: any request on an already-registered MCP session
       // (POST for tool calls, GET for SSE reconnects, DELETE for shutdown)
@@ -2740,7 +2782,7 @@ export async function startServer(opts: {
 
           const response = await transport.handleRequest(newReq, { parsedBody: body })
           const entry = transport.sessionId ? sessionMap.get(transport.sessionId) : undefined
-          if (entry && clientPort !== undefined) entry.clientPort = clientPort
+          if (entry) entry.client = client
           return response
         }
 
@@ -2766,7 +2808,9 @@ export async function startServer(opts: {
             headers: req.headers,
             body: bodyText,
           })
-          if (clientPort !== undefined) entry.clientPort = clientPort
+          // Overwritten on every request, also with nothing: an endpoint from an
+          // earlier request says nothing about who sent this one.
+          entry.client = client
           return entry.transport.handleRequest(newReq, { parsedBody: body })
         }
 
