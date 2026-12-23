@@ -94,26 +94,34 @@ export function socketInodeForConnection(connection: Connection, tables = PROC_N
   return inodes.size === 1 ? [...inodes][0] : null
 }
 
-/** The candidate pid holding a file descriptor for that socket inode. */
+/** Whether `pid` holds a file descriptor for the socket `target` (`socket:[inode]`). */
+function holdsSocket(pid: number, target: string, procRoot: string): boolean {
+  const fdDir = `${procRoot}/${pid}/fd`
+  let fds: string[]
+  try {
+    fds = readdirSync(fdDir)
+  } catch {
+    return false
+  }
+  return fds.some((fd) => {
+    try {
+      return readlinkSync(`${fdDir}/${fd}`) === target
+    } catch {
+      // fd closed between readdir and readlink
+      return false
+    }
+  })
+}
+
+/**
+ * The candidate pid holding a file descriptor for that socket inode. Null
+ * when none does, or when more than one does: a socket shared between
+ * candidates does not say which of them is speaking.
+ */
 export function pidOwningSocket(inode: string, candidatePids: number[], procRoot = '/proc'): number | null {
   const target = `socket:[${inode}]`
-  for (const pid of candidatePids) {
-    const fdDir = `${procRoot}/${pid}/fd`
-    let fds: string[]
-    try {
-      fds = readdirSync(fdDir)
-    } catch {
-      continue
-    }
-    for (const fd of fds) {
-      try {
-        if (readlinkSync(`${fdDir}/${fd}`) === target) return pid
-      } catch {
-        // fd closed between readdir and readlink
-      }
-    }
-  }
-  return null
+  const holders = [...new Set(candidatePids)].filter((pid) => holdsSocket(pid, target, procRoot))
+  return holders.length === 1 ? holders[0] : null
 }
 
 /** Full path to netstat: a service runs with its own PATH, not the user's. */

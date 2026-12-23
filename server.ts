@@ -2782,7 +2782,7 @@ export async function startServer(opts: {
 
           const response = await transport.handleRequest(newReq, { parsedBody: body })
           const entry = transport.sessionId ? sessionMap.get(transport.sessionId) : undefined
-          if (entry && client !== undefined) entry.client = client
+          if (entry) entry.client = client
           return response
         }
 
@@ -2808,7 +2808,9 @@ export async function startServer(opts: {
             headers: req.headers,
             body: bodyText,
           })
-          if (client !== undefined) entry.client = client
+          // Overwritten on every request, also with nothing: an endpoint from an
+          // earlier request says nothing about who sent this one.
+          entry.client = client
           return entry.transport.handleRequest(newReq, { parsedBody: body })
         }
 

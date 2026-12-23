@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { normalizeAddress, parseNetstatOwner, parseProcEndpoint, peerPidForConnection, pidOwningSocket, socketInodeForConnection, type Connection } from '../peer-pid'
@@ -70,6 +70,28 @@ describe.if(onLinux)('socket inode lookup (linux)', () => {
 
   test('returns null for a port nobody holds', () => {
     expect(socketInodeForConnection(loopback(1, 9876))).toBeNull()
+  })
+})
+
+// A fake /proc: symlinks need no privilege on Linux, where this lookup runs.
+describe.if(onLinux)('socket holders in a /proc tree', () => {
+  function procTree(fdsByPid: Record<number, string[]>): string {
+    const root = mkdtempSync(join(tmpdir(), 'sb-procfs-'))
+    for (const [pid, targets] of Object.entries(fdsByPid)) {
+      mkdirSync(join(root, pid, 'fd'), { recursive: true })
+      targets.forEach((target, fd) => symlinkSync(target, join(root, pid, 'fd', String(fd))))
+    }
+    return root
+  }
+
+  test('one candidate holding the socket through several descriptors is the owner', () => {
+    const root = procTree({ 100: ['socket:[7]', 'socket:[7]'], 200: ['socket:[8]'] })
+    expect(pidOwningSocket('7', [100, 200], root)).toBe(100)
+  })
+
+  test('a socket held by two candidates has no single owner', () => {
+    const root = procTree({ 100: ['socket:[7]'], 200: ['socket:[7]'] })
+    expect(pidOwningSocket('7', [100, 200], root)).toBeNull()
   })
 })
 
