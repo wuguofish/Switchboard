@@ -75,15 +75,30 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
+type ProcessIdentity = Pick<SessionRecord, 'pid' | 'procStart'>
+
 /**
- * Whether the process a record names is the one running under that pid now.
- * A record can outlive its process across a reboot, and the pid is then free
- * to belong to anything, so the start time is compared as well. A record
- * without a start time, or a platform that cannot report one, is judged by
- * the pid alone.
+ * Whether the process a record names is proven to be the one running under
+ * that pid now: the record carries a start time and the running process has
+ * the same one. A record can outlive its process across a reboot, and the
+ * pid is then free to belong to anything, so the pid alone proves nothing.
+ * This is what lets a connection act as the session without registering.
  */
-export function isRecordOfRunningProcess(
-  record: Pick<SessionRecord, 'pid' | 'procStart'>,
+export function isRecordVerifiedRunning(
+  record: ProcessIdentity,
+  startOf: (pid: number) => string | null = processStart,
+): boolean {
+  return record.procStart !== null && startOf(record.pid) === record.procStart
+}
+
+/**
+ * Whether the session behind a record is probably still running, for keeping
+ * its row and its name: verified by start time where that is possible, and by
+ * the pid alone for a record without a start time or a platform that cannot
+ * report one. Never enough to let a connection act as the session.
+ */
+export function isRecordProbablyRunning(
+  record: ProcessIdentity,
   startOf: (pid: number) => string | null = processStart,
   canReadStart = canReadProcessStart(),
 ): boolean {

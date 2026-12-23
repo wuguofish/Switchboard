@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { startServer } from '../server'
 import type { ServerHandle } from '../server'
-import { canReadProcessStart } from '../proc-start'
+import { canReadProcessStart, processStart } from '../proc-start'
 
 let handle: ServerHandle
 let sessionsDir: string
@@ -15,8 +15,10 @@ const TEST_PORT = 19876
 const TEST_URL = `http://127.0.0.1:${TEST_PORT}/mcp`
 
 /** Simulate Claude Code's ~/.claude/sessions/<pid>.json for one session. */
+/** A sessions-directory record as Claude Code writes it, start time included when the process runs. */
 function nameSession(pid: number, sessionId: string, name: string): void {
-  writeFileSync(join(sessionsDir, `${pid}.json`), JSON.stringify({ pid, sessionId, name, peerProtocol: 1 }))
+  const procStart = processStart(pid) ?? undefined
+  writeFileSync(join(sessionsDir, `${pid}.json`), JSON.stringify({ pid, sessionId, name, peerProtocol: 1, procStart }))
 }
 
 beforeEach(async () => {
@@ -52,8 +54,8 @@ test('a Claude Code inbox socket receives the tagged mail without a delivery pre
   const socketDir = join(claudeHome, 'sessions')
   mkdirSync(socketDir)
   const socketPath = join(claudeHome, 'inbox.sock')
-  writeFileSync(join(socketDir, '4242.json'), JSON.stringify({
-    pid: 4242, sessionId: 'cc-socket', name: 'socket-peer', peerProtocol: 1, messagingSocketPath: socketPath,
+  writeFileSync(join(socketDir, `${process.pid}.json`), JSON.stringify({
+    pid: process.pid, sessionId: 'cc-socket', name: 'socket-peer', peerProtocol: 1, messagingSocketPath: socketPath,
   }))
   let received = ''
   const listener = Bun.listen({ unix: socketPath, socket: { data(_socket, chunk) { received += chunk.toString() } } })
@@ -390,7 +392,7 @@ test('read_messages marks as read (second call returns empty)', async () => {
 })
 
 test('a named Claude Code session gets its session name as alias, whatever role it passed', async () => {
-  nameSession(101, 'cc-named', '戰情看板阿宇')
+  nameSession(process.pid, 'cc-named', '戰情看板阿宇')
   const c = await makeClient('named')
   const reg = JSON.parse(((await c.callTool({
     name: 'register', arguments: { role: 'placeholder', cc_session_id: 'cc-named' },
@@ -400,14 +402,14 @@ test('a named Claude Code session gets its session name as alias, whatever role 
 })
 
 test('an unnamed session keeps its placeholder role until a name appears, then follows it', async () => {
-  nameSession(102, 'cc-unnamed', 'cc-unnam')  // 8-char id prefix = no name yet
+  nameSession(process.pid, 'cc-unnamed', 'cc-unnam')  // 8-char id prefix = no name yet
   const c = await makeClient('unnamed')
   const reg = JSON.parse(((await c.callTool({
     name: 'register', arguments: { role: 'scratch', cc_session_id: 'cc-unnamed' },
   })).content as any[])[0].text)
   expect(reg.alias).toBe('scratch')
 
-  nameSession(102, 'cc-unnamed', 'RCTX阿宇')  // the user ran /rename
+  nameSession(process.pid, 'cc-unnamed', 'RCTX阿宇')  // the user ran /rename
   // No waiting: the next use of Switchboard re-reads the names.
   const list = JSON.parse(((await c.callTool({ name: 'list_sessions', arguments: {} })).content as any[])[0].text)
   expect(list.map((s: any) => s.alias)).toContain('RCTX阿宇')
@@ -416,12 +418,48 @@ test('an unnamed session keeps its placeholder role until a name appears, then f
 })
 
 test('set_alias is refused on a named Claude Code session and points at /rename', async () => {
-  nameSession(103, 'cc-fixed', 'LINE總機')
+  nameSession(process.pid, 'cc-fixed', 'LINE總機')
   const c = await makeClient('fixed')
   await c.callTool({ name: 'register', arguments: { cc_session_id: 'cc-fixed' } })
   await expect(c.callTool({ name: 'set_alias', arguments: { alias: 'something-else' } }))
     .rejects.toThrow(/\/rename/)
   await c.close()
+})
+
+test('a row keeps its name when the only record for its session belongs to a process that is gone', async () => {
+  const c = await makeClient('kept')
+  await c.callTool({ name: 'register', arguments: { role: 'kept-name', cc_session_id: 'cc-gone' } })
+  nameSession(999_999, 'cc-gone', '幽靈阿宇')
+  const list = JSON.parse(((await c.callTool({ name: 'list_sessions', arguments: {} })).content as any[])[0].text)
+  expect(list.map((s: any) => s.alias)).toContain('kept-name')
+  expect(list.map((s: any) => s.alias)).not.toContain('幽靈阿宇')
+  await c.close()
+})
+
+test('a session follows the record of its running process, whichever order the old one is listed in', async () => {
+  for (const stalePid of [1, 999_999]) {  // sorts before and after this process in the directory
+    writeFileSync(join(sessionsDir, `${stalePid}.json`), JSON.stringify({
+      pid: stalePid, sessionId: 'cc-twice', name: '舊名字阿宇', peerProtocol: 1, procStart: '1',
+    }))
+  }
+  nameSession(process.pid, 'cc-twice', '新名字阿宇')
+  const c = await makeClient('twice')
+  const reg = JSON.parse(((await c.callTool({ name: 'register', arguments: { cc_session_id: 'cc-twice' } })).content as any[])[0].text)
+  expect(reg.alias).toBe('新名字阿宇')
+  await c.close()
+})
+
+test.if(canReadProcessStart())('a record without a start time does not let a connection act as the session', async () => {
+  writeFileSync(join(sessionsDir, `${process.pid}.json`), JSON.stringify({
+    pid: process.pid, sessionId: 'cc-nostart', name: '沒有啟動時間阿宇', peerProtocol: 1,
+  }))
+  const first = await makeClient('first')
+  await first.callTool({ name: 'register', arguments: { cc_session_id: 'cc-nostart' } })
+  await first.close()
+
+  const later = await makeClient('later')
+  await expect(later.callTool({ name: 'read_messages', arguments: {} })).rejects.toThrow()
+  await later.close()
 })
 
 test('a released row comes back under its session name while the process lives', async () => {
