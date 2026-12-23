@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { isPlaceholderName, isProcessAlive, readSessionNames, readSessionRecords, sessionNameFor } from '../session-names'
+import { isPlaceholderName, isProcessAlive, isRecordOfRunningProcess, readSessionNames, readSessionRecords, sessionNameFor } from '../session-names'
+import { canReadProcessStart, parseProcStatStartTime, processStart } from '../proc-start'
 
 function fixtureDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'sb-names-'))
@@ -46,6 +47,51 @@ describe('isProcessAlive', () => {
   test('this process is alive; an absurd pid is not', () => {
     expect(isProcessAlive(process.pid)).toBe(true)
     expect(isProcessAlive(999_999)).toBe(false)
+  })
+})
+
+describe('readSessionRecords procStart', () => {
+  test('carries the recorded start time, null when the record has none', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sb-names-'))
+    writeFileSync(join(dir, '7.json'), JSON.stringify({ pid: 7, sessionId: 'dddddddd-7777', procStart: '5828' }))
+    writeFileSync(join(dir, '8.json'), JSON.stringify({ pid: 8, sessionId: 'eeeeeeee-8888' }))
+    expect(readSessionRecords(dir).map((r) => [r.pid, r.procStart]).sort()).toEqual([[7, '5828'], [8, null]])
+  })
+})
+
+describe('parseProcStatStartTime', () => {
+  test('reads field 22 even when the command name holds spaces and parentheses', () => {
+    const stat = '8721 (cl (au) de) S 8700 8721 8700 34816 8721 4194304 1 2 3 4 5 6 7 8 20 0 12 0 5828 1000000 2000 18446744073709551615'
+    expect(parseProcStatStartTime(stat)).toBe('5828')
+  })
+  test('returns null for a line that is too short', () => {
+    expect(parseProcStatStartTime('1 (x) S 0')).toBeNull()
+  })
+})
+
+describe.if(canReadProcessStart())('processStart', () => {
+  test('reports a start time for this process and none for an absurd pid', () => {
+    expect(processStart(process.pid)).toMatch(/^\d+$/)
+    expect(processStart(999_999)).toBeNull()
+  })
+})
+
+describe('isRecordOfRunningProcess', () => {
+  const startOf = (pid: number) => (pid === 8721 ? '5828' : null)
+
+  test('a record whose start time matches the running process is that process', () => {
+    expect(isRecordOfRunningProcess({ pid: 8721, procStart: '5828' }, startOf, true)).toBe(true)
+  })
+  test('a record left by an earlier process with the same pid is not', () => {
+    expect(isRecordOfRunningProcess({ pid: 8721, procStart: '4100' }, startOf, true)).toBe(false)
+  })
+  test('a record whose process is gone is not', () => {
+    expect(isRecordOfRunningProcess({ pid: 30571, procStart: '74422' }, startOf, true)).toBe(false)
+  })
+  test('without a recorded start time, or where none can be read, the pid decides', () => {
+    expect(isRecordOfRunningProcess({ pid: process.pid, procStart: null }, startOf, true)).toBe(true)
+    expect(isRecordOfRunningProcess({ pid: process.pid, procStart: '1' }, startOf, false)).toBe(true)
+    expect(isRecordOfRunningProcess({ pid: 999_999, procStart: null }, startOf, true)).toBe(false)
   })
 })
 

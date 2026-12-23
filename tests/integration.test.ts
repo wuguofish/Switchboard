@@ -7,6 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { startServer } from '../server'
 import type { ServerHandle } from '../server'
+import { canReadProcessStart } from '../proc-start'
 
 let handle: ServerHandle
 let sessionsDir: string
@@ -463,6 +464,28 @@ test('a later connection from the same process is bound to its row without regis
   expect(sent.message_id).toBeString()
   const inbox = JSON.parse(((await peer.callTool({ name: 'read_messages', arguments: {} })).content as any[])[0].text)
   expect(inbox.messages.map((m: any) => m.sender_alias)).toEqual(['AutoBound阿宇'])
+
+  await later.close()
+  await peer.close()
+})
+
+test.if(canReadProcessStart())('a record left by an earlier process with this pid does not name the caller', async () => {
+  // The registry file says pid = this process, but with another start time:
+  // it belongs to a session that ran under this pid before, not to the caller.
+  writeFileSync(join(sessionsDir, `${process.pid}.json`), JSON.stringify({
+    pid: process.pid, sessionId: 'cc-earlier', name: '前一輪阿宇', peerProtocol: 1, procStart: '1',
+  }))
+  const first = await makeClient('first')
+  await first.callTool({ name: 'register', arguments: { cc_session_id: 'cc-earlier' } })
+  await first.close()
+
+  const peer = await makeClient('peer')
+  await peer.callTool({ name: 'register', arguments: { role: 'peer-row', cc_session_id: 'cc-peer' } })
+
+  const later = await makeClient('later')
+  await expect(later.callTool({ name: 'send', arguments: { to: 'peer-row', message: 'who am I' } })).rejects.toThrow()
+  const inbox = JSON.parse(((await peer.callTool({ name: 'read_messages', arguments: {} })).content as any[])[0].text)
+  expect(inbox.messages).toEqual([])
 
   await later.close()
   await peer.close()

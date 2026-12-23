@@ -30,8 +30,8 @@ import { codexRowsHeldOpen, startRetentionLoop } from './retention'
 import { UnreadWaiterRegistry } from './waiters'
 import { crossSessionInboundSetting, inboxWakeText, wakeInboxSocket } from './inbox-socket'
 import { inboxDeliveryLine, inboxDeliveryText, inboxDeliveryTextWithPreamble, UNVERIFIED_SENDER_NOTICE, type InboxDelivery } from './inbox-delivery'
-import { isProcessAlive, readSessionRecords, sessionNameFor } from './session-names'
-import { peerPidForClientPort } from './peer-pid'
+import { isRecordOfRunningProcess, readSessionRecords, sessionNameFor, type SessionRecord } from './session-names'
+import { peerPidForConnection } from './peer-pid'
 import { connectCodexAppServer, type CodexAppServer } from './codex-app-server'
 import { connectOpencodeService, opencodeTitleAsName, type OpencodeServer } from './opencode-server'
 import { defaultSessionsDir } from './inbox-socket'
@@ -362,6 +362,20 @@ export async function startServer(opts: {
   const opencodeMirrorIntervalMs = opts.opencodeMirrorIntervalMs ?? OPENCODE_MIRROR_INTERVAL_MS
 
   /**
+   * Sessions-directory records by session id, each marked with whether its
+   * process is running. A session that was resumed after a crash or a reboot
+   * can have an old record next to its current one; the running one wins.
+   */
+  function sessionRecordsById(): Map<string, SessionRecord & { alive: boolean }> {
+    const byId = new Map<string, SessionRecord & { alive: boolean }>()
+    for (const record of readSessionRecords(sessionsDir)) {
+      const alive = isRecordOfRunningProcess(record)
+      if (alive || !byId.has(record.sessionId)) byId.set(record.sessionId, { ...record, alive })
+    }
+    return byId
+  }
+
+  /**
    * Claude Code rows follow the sessions directory. Runs whenever anyone uses
    * Switchboard (every HTTP request and every MCP tool call), which is the
    * only time it matters:
@@ -375,12 +389,12 @@ export async function startServer(opts: {
    * rather than stolen.
    */
   function mirrorSessionNames(): void {
-    const records = new Map(readSessionRecords(sessionsDir).map((record) => [record.sessionId, record]))
+    const records = sessionRecordsById()
     for (const row of listAllSessions(db)) {
       if (row.client_kind !== 'claude_code' || !row.client_session_id) continue
       const record = records.get(row.client_session_id)
       if (!record) continue
-      const alive = isProcessAlive(record.pid)
+      const alive = record.alive
       if (row.released_at !== null && !alive) continue
       if (alive && row.owner_token === null) updateLastSeen(db, row.id)
       if (!record.name || record.name === row.alias) continue
@@ -1394,12 +1408,14 @@ export async function startServer(opts: {
 
   /**
    * The Claude Code session behind a loopback connection, found through the
-   * peer process: the connection's owner pid is looked up in /proc and matched
-   * against the pids Claude Code records in its sessions directory.
+   * peer process: the connection's owner pid is looked up and matched against
+   * the records in Claude Code's sessions directory. Only records whose
+   * process is the one running now are candidates, so a record left behind
+   * by an earlier process with the same pid never names the caller.
    */
   function peerCcSessionIdForPort(clientPort: number): string | null {
-    const records = readSessionRecords(sessionsDir)
-    const pid = peerPidForClientPort(clientPort, records.map((record) => record.pid))
+    const records = readSessionRecords(sessionsDir).filter((record) => isRecordOfRunningProcess(record))
+    const pid = peerPidForConnection(clientPort, bunServer.port, records.map((record) => record.pid))
     return records.find((record) => record.pid === pid)?.sessionId ?? null
   }
 
@@ -1526,7 +1542,8 @@ export async function startServer(opts: {
       })
       bindConnection(row.id, row.generation, { onClose: true, onUnregister: true })
       mirrorSessionNames()
-      process.stderr.write(`switchboard: connection bound to ${findSessionById(db, row.id)?.alias ?? row.id} by peer process\n`)
+      const clientPort = transport.sessionId ? sessionMap.get(transport.sessionId)?.clientPort : undefined
+      process.stderr.write(`switchboard: connection bound to ${findSessionById(db, row.id)?.alias ?? row.id} by peer process (client port ${clientPort ?? 'unknown'})\n`)
       return true
     }
 

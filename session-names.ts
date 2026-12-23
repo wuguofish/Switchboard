@@ -11,6 +11,7 @@
 import { readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { defaultSessionsDir } from './inbox-socket'
+import { canReadProcessStart, processStart } from './proc-start'
 
 export function isPlaceholderName(name: string | null | undefined, sessionId: string): boolean {
   if (typeof name !== 'string' || name.trim() === '') return true
@@ -22,6 +23,8 @@ export interface SessionRecord {
   pid: number
   /** The session name, or null while the session still carries a placeholder. */
   name: string | null
+  /** When the recorded process started, as Claude Code wrote it; null when the record has none. */
+  procStart: string | null
 }
 
 /** Every Claude Code process registered in the sessions directory. */
@@ -41,12 +44,13 @@ export function readSessionRecords(sessionsDir = defaultSessionsDir()): SessionR
     } catch {
       continue
     }
-    const { sessionId, pid, name } = record
+    const { sessionId, pid, name, procStart } = record
     if (typeof sessionId !== 'string' || typeof pid !== 'number') continue
     records.push({
       sessionId,
       pid,
       name: typeof name === 'string' && !isPlaceholderName(name, sessionId) ? name : null,
+      procStart: typeof procStart === 'string' && procStart !== '' ? procStart : null,
     })
   }
   return records
@@ -69,6 +73,22 @@ export function isProcessAlive(pid: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'EPERM'
   }
+}
+
+/**
+ * Whether the process a record names is the one running under that pid now.
+ * A record can outlive its process across a reboot, and the pid is then free
+ * to belong to anything, so the start time is compared as well. A record
+ * without a start time, or a platform that cannot report one, is judged by
+ * the pid alone.
+ */
+export function isRecordOfRunningProcess(
+  record: Pick<SessionRecord, 'pid' | 'procStart'>,
+  startOf: (pid: number) => string | null = processStart,
+  canReadStart = canReadProcessStart(),
+): boolean {
+  if (record.procStart === null || !canReadStart) return isProcessAlive(record.pid)
+  return startOf(record.pid) === record.procStart
 }
 
 export function sessionNameFor(ccSessionId: string, sessionsDir = defaultSessionsDir()): string | null {
